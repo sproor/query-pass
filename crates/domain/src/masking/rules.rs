@@ -1,4 +1,4 @@
-use std::{fmt, str::FromStr};
+use std::{fmt, str::FromStr, sync::LazyLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,9 @@ pub struct Rules {
     pub rules: Vec<Rule>,
     pub exceptions: Vec<Exception>,
 }
+
+/// The rules from before the user has changed anything.
+static BUILT_IN: LazyLock<Vec<Rule>> = LazyLock::new(|| Rules::default().rules);
 
 impl Default for Rules {
     fn default() -> Self {
@@ -189,9 +192,10 @@ impl Rules {
 
 impl Rule {
     /// Whether the type of the column shows that the name only looks personal: a flag, a counter,
-    /// a reference, an amount or the time of an event. A rule for exactly this name always counts.
+    /// a reference, an amount or the time of an event. A rule for exactly this name always counts, and
+    /// so does every rule of the user, who has seen the column.
     fn is_misled_by(&self, column: &ColumnRef) -> bool {
-        if !self.pattern.0.contains('*') {
+        if !self.pattern.0.contains('*') || !BUILT_IN.contains(self) {
             return false;
         }
         let name = column.column.to_ascii_lowercase();

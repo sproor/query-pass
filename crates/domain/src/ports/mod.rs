@@ -2,6 +2,7 @@
 
 mod activity_log;
 mod approval;
+mod background;
 mod catalog_store;
 mod clock;
 mod connection_store;
@@ -15,6 +16,7 @@ mod user_executor;
 
 pub use activity_log::ActivityLog;
 pub use approval::{ApprovalDesk, ApprovalQuestion};
+pub use background::Background;
 pub use catalog_store::CatalogStore;
 pub use clock::Clock;
 pub use connection_store::ConnectionStore;

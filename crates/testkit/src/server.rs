@@ -20,7 +20,7 @@ const DIR_PREFIX: &str = "/tmp/query-pass-test-";
 /// Where the machine's own server listens.
 const DEFAULT_PORT: u16 = 3306;
 const START_LIMIT: Duration = Duration::from_secs(60);
-const STOP_LIMIT: Duration = Duration::from_secs(60);
+const STOP_LIMIT: Duration = Duration::from_secs(180);
 /// Servers of other runs only get a chance to stop. One that hangs must not hold up this run.
 const ABANDONED_STOP_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);

@@ -20,14 +20,15 @@ use query_pass_domain::{
     activity::{AgentId, AgentOutcome, Completion, EntryId, Question},
     masking::{Kind, Rule},
     ports::{
-        ApprovalDesk, ApprovalQuestion, Clock, ConnectError, ReadError, ReadExecutor, ReadRows,
-        TunnelError,
+        ApprovalDesk, ApprovalQuestion, Background, Clock, ConnectError, ReadError, ReadExecutor,
+        ReadRows, TunnelError,
     },
     profile::{Connection, ConnectionSettings, Environment, ProfileId, Secret, Tls},
     result::{ResultColumn, Value},
     schema::{Catalog, Column, Database, ServerInfo, Table, TableNames, View},
     statement::{Approval, ClearedRead, Right::Select},
 };
+use tokio::sync::Notify;
 
 use Environment::{Local, Prod};
 use common::{Memory, column, table};
@@ -112,21 +113,30 @@ impl Clock for &Time {
 }
 
 struct World<'a> {
-    memory: &'a Memory,
+    memory: &'static Memory,
     desk: Desk<'a>,
     server: Server<'a>,
     time: Time,
     masking: Arc<MaskingState>,
 }
 
+struct Tasks;
+
+impl Background for Tasks {
+    fn run(&self, work: impl Future<Output = ()> + Send + 'static) {
+        tokio::spawn(work);
+    }
+}
+
 type Queries<'a> = AgentQueries<
-    &'a Memory,
-    &'a Memory,
-    &'a Memory,
-    &'a Memory,
+    &'static Memory,
+    &'static Memory,
+    &'static Memory,
+    &'static Memory,
     &'a Server<'a>,
     &'a Desk<'a>,
     &'a Time,
+    Tasks,
 >;
 
 fn text(value: &str) -> Value {
@@ -214,8 +224,9 @@ fn catalog() -> Catalog {
 }
 
 /// One connection in each environment that agents may use, and one that they may not.
-fn memory() -> Memory {
-    let memory = Memory::default();
+fn memory() -> &'static Memory {
+    // Work in the background can outlive a test.
+    let memory: &'static Memory = Box::leak(Box::default());
     {
         let mut outside = memory.get();
         for (id, environment, available) in [
@@ -235,7 +246,7 @@ fn memory() -> Memory {
     memory
 }
 
-fn world(memory: &Memory) -> World<'_> {
+fn world(memory: &'static Memory) -> World<'static> {
     let masking = Arc::new(MaskingState::default());
     World {
         memory,
@@ -274,6 +285,7 @@ impl World<'_> {
             &self.server,
             &self.desk,
             &self.time,
+            Tasks,
             Arc::clone(&self.masking),
         )
     }
@@ -328,7 +340,7 @@ fn data(json: &str) -> String {
 #[tokio::test]
 async fn a_production_query_takes_every_step_in_order() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
 
     let answer = world.query(Prod, SQL).await;
 
@@ -364,7 +376,7 @@ async fn a_production_query_takes_every_step_in_order() {
 #[tokio::test]
 async fn a_local_query_runs_without_a_question() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
 
     let answer = world.query(Local, SQL).await;
 
@@ -390,7 +402,7 @@ async fn no_refusal_reaches_the_server() {
     ] {
         for environment in [Prod, Local] {
             let memory = memory();
-            let world = world(&memory);
+            let world = world(memory);
             let answer = world.query(environment, sql).await;
             assert!(answer.is_refusal, "{sql}");
             assert_eq!(world.steps(), ["entry opened", "entry completed"], "{sql}");
@@ -409,7 +421,7 @@ async fn only_an_approval_leads_to_the_server() {
         (Approval::TooMany, AgentOutcome::Refused),
     ] {
         let memory = memory();
-        let world = world(&memory);
+        let world = world(memory);
         *world.desk.approval.lock().unwrap() = Some(approval);
 
         let answer = world.query(Prod, SQL).await;
@@ -436,7 +448,7 @@ async fn a_cancelled_request_ends_where_it_is() {
     };
     // Before anything has started.
     let first = memory();
-    let before = world(&first);
+    let before = world(first);
     let answer = before.queries().handle(request(), ready(())).await;
     assert!(answer.is_refusal);
     assert_eq!(before.steps(), ["entry opened", "entry completed"]);
@@ -450,7 +462,7 @@ async fn a_cancelled_request_ends_where_it_is() {
         ),
     ] {
         let memory = memory();
-        let world = world(&memory);
+        let world = world(memory);
         *world.desk.approval.lock().unwrap() = approval;
         *world.server.answer.lock().unwrap() = None;
         let last = steps[steps.len() - 2];
@@ -473,14 +485,14 @@ async fn a_cancelled_request_ends_where_it_is() {
 async fn without_a_log_nothing_runs_and_nothing_is_answered() {
     let broken = memory();
     broken.get().log_is_broken = true;
-    let first = world(&broken);
+    let first = world(broken);
     let answer = first.query(Local, SQL).await;
     assert!(answer.is_refusal);
     assert_eq!(first.steps(), ["entry opened"]);
 
     let breaks_later = memory();
     breaks_later.get().log_breaks_later = true;
-    let second = world(&breaks_later);
+    let second = world(breaks_later);
     let answer = second.query(Local, SQL).await;
     assert!(answer.is_refusal);
     assert!(!answer.text.contains("rows"), "{}", answer.text);
@@ -541,7 +553,7 @@ async fn a_change_while_the_user_is_asked_stops_the_query() {
     ];
     for (what, change) in changes {
         let memory = memory();
-        let world = world(&memory);
+        let world = world(memory);
         *world.desk.meanwhile.lock().unwrap() = Some(Box::new(move |memory, _| change(memory)));
 
         let answer = world.query(Prod, SQL).await;
@@ -562,7 +574,7 @@ async fn a_change_while_the_user_is_asked_stops_the_query() {
 #[tokio::test]
 async fn a_new_check_with_the_same_result_changes_nothing() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
     *world.desk.meanwhile.lock().unwrap() = Some(Box::new(|memory, _| {
         let mut changed = catalog();
         let fresh = table("fresh", vec![column("id", &[Select])], &[]);
@@ -579,7 +591,7 @@ async fn real_values_need_masking_to_be_off_from_the_question_to_the_answer() {
 
     // Off all the time.
     let first = memory();
-    let off = world(&first);
+    let off = world(first);
     off.masking
         .turn_off(off.time.now.lock().unwrap().to_owned());
     let answer = off.query(Prod, SQL).await;
@@ -594,7 +606,7 @@ async fn real_values_need_masking_to_be_off_from_the_question_to_the_answer() {
 
     // Back on while the server works.
     let second = memory();
-    let returns = world(&second);
+    let returns = world(second);
     returns
         .masking
         .turn_off(returns.time.now.lock().unwrap().to_owned());
@@ -603,7 +615,7 @@ async fn real_values_need_masking_to_be_off_from_the_question_to_the_answer() {
 
     // Turned off after the user has read that values are hidden.
     let third = memory();
-    let late = world(&third);
+    let late = world(third);
     let now = late.time.now.lock().unwrap().to_owned();
     *late.desk.meanwhile.lock().unwrap() = Some(Box::new(move |_, masking| masking.turn_off(now)));
     assert!(!real(&late.query(Prod, SQL).await));
@@ -612,7 +624,7 @@ async fn real_values_need_masking_to_be_off_from_the_question_to_the_answer() {
 #[tokio::test]
 async fn a_new_rule_counts_for_the_next_query() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
     let shown = r#""rows":[["1","private-email"]]"#;
     assert!(!world.query(Local, SQL).await.text.contains(shown));
 
@@ -647,8 +659,8 @@ async fn a_switched_off_connection_looks_like_none() {
         },
     ];
     for question in questions {
-        let hidden = world(&only_hidden).ask(Prod, question.clone()).await;
-        let none = world(&nothing).ask(Prod, question).await;
+        let hidden = world(only_hidden).ask(Prod, question.clone()).await;
+        let none = world(nothing).ask(Prod, question).await;
         assert!(none.is_refusal);
         assert_eq!(hidden, none);
     }
@@ -657,7 +669,7 @@ async fn a_switched_off_connection_looks_like_none() {
 #[tokio::test]
 async fn an_unknown_table_reads_the_rights_again_but_not_too_often() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
     let queries = world.queries();
     let ask = |table: &str| {
         let request = AgentRequest {
@@ -719,7 +731,7 @@ async fn the_agent_learns_what_went_wrong_and_the_user_learns_more() {
         ),
     ] {
         let memory = memory();
-        let world = world(&memory);
+        let world = world(memory);
         *world.server.answer.lock().unwrap() = Some(Err(error));
 
         let answer = world.query(Local, SQL).await;
@@ -739,7 +751,7 @@ async fn the_agent_learns_what_went_wrong_and_the_user_learns_more() {
         let memory = memory();
         memory.get().keyring_hides_passwords = locked;
         memory.get().passwords.clear();
-        let world = world(&memory);
+        let world = world(memory);
         let answer = world.query(Local, SQL).await;
         assert!(answer.text.contains("cannot connect"));
         assert_eq!(world.steps(), ["entry opened", "entry completed"]);
@@ -749,7 +761,7 @@ async fn the_agent_learns_what_went_wrong_and_the_user_learns_more() {
 #[tokio::test]
 async fn an_answer_does_not_wait_for_a_silent_server() {
     let memory = memory();
-    let mut world = world(&memory);
+    let mut world = world(memory);
     world.time.is_fast = true;
     *world.server.answer.lock().unwrap() = None;
 
@@ -762,7 +774,7 @@ async fn an_answer_does_not_wait_for_a_silent_server() {
 #[tokio::test]
 async fn the_structure_needs_no_approval_and_marks_hidden_columns() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
 
     let list = world.ask(Prod, Question::ListTables { database: None });
     assert_eq!(
@@ -828,7 +840,7 @@ async fn a_type_shows_no_values_of_a_masked_column() {
         database: Some("app_db".to_owned()),
         table: "clients".to_owned(),
     };
-    let text = world(&memory).ask(Prod, question).await.text;
+    let text = world(memory).ask(Prod, question).await.text;
 
     for part in [
         r#"{"name":"id","type":"bigint unsigned","nullable":false,"key":"primary"}"#,
@@ -848,7 +860,7 @@ async fn a_type_shows_no_values_of_a_masked_column() {
 #[tokio::test]
 async fn a_long_name_of_an_agent_is_cut() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
     let request = AgentRequest {
         agent: "é".repeat(5000),
         id: AgentId(1),
@@ -863,14 +875,14 @@ async fn a_long_name_of_an_agent_is_cut() {
 #[tokio::test]
 async fn entries_leave_after_thirty_days() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
     world.query(Local, SQL).await;
     world.passes(30 * 24 * 60 * 60);
-    expire(&&memory, &&world.time).await.unwrap();
+    expire(&memory, &&world.time).await.unwrap();
     assert_eq!(memory.get().activity.len(), 1);
 
     world.passes(1);
-    expire(&&memory, &&world.time).await.unwrap();
+    expire(&memory, &&world.time).await.unwrap();
     assert!(memory.get().activity.is_empty());
 }
 
@@ -885,7 +897,7 @@ async fn the_user_sees_what_each_rule_does_to_the_real_columns() {
         names.collect::<Vec<_>>()
     };
 
-    let before = coverage(&&memory, &rules).await.unwrap();
+    let before = coverage(&memory, &rules).await.unwrap();
     let hidden: Vec<_> = before.hidden.iter().map(|h| h.column.clone()).collect();
     let expected = [
         "app_db.settings.name",
@@ -905,24 +917,21 @@ async fn the_user_sees_what_each_rule_does_to_the_real_columns() {
     rules
         .exceptions
         .push("app_db.settings.name".parse().unwrap());
-    save_rules(&&memory, &rules).await.unwrap();
+    save_rules(&memory, &rules).await.unwrap();
     let saved = memory.get().rules.clone();
-    let after = coverage(&&memory, &saved).await.unwrap();
+    let after = coverage(&memory, &saved).await.unwrap();
     assert_eq!(names(&after.excepted), ["app_db.settings.name"]);
     assert_eq!(after.hidden.len(), 2);
 
     // A connection that agents cannot use does not matter.
     memory.get().connections.truncate(1);
-    assert_eq!(
-        coverage(&&memory, &rules).await.unwrap(),
-        Default::default()
-    );
+    assert_eq!(coverage(&memory, &rules).await.unwrap(), Default::default());
 }
 
 #[tokio::test]
 async fn a_refused_query_is_not_shown_again_for_ten_minutes() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
     let queries = world.queries();
     let ask = async |agent: u64, environment, sql: &str| {
         let request = AgentRequest {
@@ -993,7 +1002,7 @@ async fn a_change_on_the_server_is_noticed_before_the_user_is_asked() {
     for environment in [Prod, Local] {
         let memory = memory();
         memory.get().server = Some(swapped());
-        let world = world(&memory);
+        let world = world(memory);
 
         let answer = world.query(environment, UNION).await;
 
@@ -1014,16 +1023,111 @@ async fn a_change_on_the_server_is_noticed_before_the_user_is_asked() {
     memory.get().meanwhile = Some(Box::new(|outside| {
         outside.connections[1] = connection("main", Prod, false);
     }));
-    let world = world(&memory);
+    let world = world(memory);
     let answer = world.query(Prod, UNION).await;
     assert!(answer.text.contains("have changed"), "{}", answer.text);
     assert_eq!(world.steps(), ["entry opened", "entry completed"]);
 }
 
 #[tokio::test]
+async fn a_slow_reading_of_the_rights_goes_on_without_the_agent() {
+    let memory = memory();
+    let release = Arc::new(Notify::new());
+    memory.get().server = Some(swapped());
+    memory.get().slow_rights = Some(Arc::clone(&release));
+    let mut world = world(memory);
+    world.time.is_fast = true;
+    let queries = world.queries();
+    let ask = |sql: &str| {
+        let request = AgentRequest {
+            agent: "sample agent".to_owned(),
+            id: AgentId(1),
+            environment: Prod,
+            question: Question::Query {
+                sql: sql.to_owned(),
+            },
+        };
+        queries.handle(request, pending())
+    };
+
+    for _ in 0..3 {
+        let answer = ask(UNION).await;
+        assert!(answer.text.contains("in a minute"), "{}", answer.text);
+        assert!(world.entry().0.note.unwrap().contains("still reading"));
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        ask("SELECT id FROM nothing")
+            .await
+            .text
+            .contains("a minute")
+    );
+    assert_eq!(memory.get().checked_with.len(), 1);
+
+    release.notify_one();
+    while memory.get().catalogs["main"] != swapped() {
+        tokio::task::yield_now().await;
+    }
+    let answer = ask(UNION).await;
+    assert!(!answer.is_refusal, "{}", answer.text);
+    assert_eq!(memory.get().checked_with.len(), 1);
+}
+
+#[tokio::test]
+async fn a_reading_that_fails_is_not_repeated_for_every_question() {
+    let memory = memory();
+    memory.get().server = Some(swapped());
+    // The rights are the ones of a login that was changed meanwhile, so they are thrown away.
+    let original = connection("main", Prod, true);
+    memory.get().meanwhile = Some(Box::new(|outside| {
+        outside.connections[1] = connection("main", Prod, false);
+    }));
+    let world = world(memory);
+    let queries = world.queries();
+    let ask = || {
+        let request = AgentRequest {
+            agent: "sample agent".to_owned(),
+            id: AgentId(1),
+            environment: Prod,
+            question: Question::Query {
+                sql: UNION.to_owned(),
+            },
+        };
+        queries.handle(request, pending())
+    };
+
+    for _ in 0..3 {
+        let answer = ask().await;
+        assert!(answer.text.contains("Do not repeat"), "{}", answer.text);
+        memory.get().connections[1] = original.clone();
+    }
+    assert_eq!(memory.get().checked_with.len(), 1);
+    world.passes(5 * 60);
+    assert!(!ask().await.is_refusal);
+}
+
+/// Somebody has to unlock it, and an agent cannot wait for that.
+#[tokio::test]
+async fn a_keyring_that_does_not_answer_holds_nobody() {
+    for environment in [Prod, Local] {
+        let memory = memory();
+        memory.get().keyring_waits = true;
+        let mut world = world(memory);
+        world.time.is_fast = true;
+
+        let answered = world.query(environment, SQL);
+        let answered = tokio::time::timeout(Duration::from_secs(5), answered).await;
+
+        assert!(answered.unwrap().is_refusal);
+        assert!(world.entry().0.note.unwrap().contains("keyring"));
+        assert!(!world.steps().contains(&"asked"));
+    }
+}
+
+#[tokio::test]
 async fn a_change_on_the_server_after_the_question_is_a_refusal() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
     *world.server.answer.lock().unwrap() = Some(Err(ReadError::Changed));
 
     let answer = world.query(Prod, SQL).await;
@@ -1039,7 +1143,7 @@ async fn another_server_needs_the_user_or_a_new_check() {
 
     let memory = memory();
     memory.get().server = Some(other);
-    let world = world(&memory);
+    let world = world(memory);
     // `Local` asks nobody, so the app does not get used to a new server by itself.
     let answer = world.query(Local, SQL).await;
     assert!(answer.is_refusal);
@@ -1054,7 +1158,7 @@ async fn another_server_needs_the_user_or_a_new_check() {
 #[tokio::test]
 async fn an_answer_that_would_not_arrive_is_a_refusal_in_the_log_too() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
     let row = vec![text("1"), text(&"\u{1}".repeat(3000))];
     *world.server.answer.lock().unwrap() = Some(Ok(ReadRows {
         rows: vec![row; 450],
@@ -1073,7 +1177,7 @@ async fn an_answer_that_would_not_arrive_is_a_refusal_in_the_log_too() {
 #[tokio::test]
 async fn a_text_that_is_too_long_is_not_kept_as_a_whole() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
     let sql = format!("SELECT '{}'", "é".repeat(20_000));
     assert!(world.query(Local, &sql).await.text.contains("too long"));
     let name = "x".repeat(5000);
@@ -1099,7 +1203,7 @@ async fn a_text_that_is_too_long_is_not_kept_as_a_whole() {
 #[tokio::test]
 async fn the_log_tells_that_a_cancelled_query_was_running() {
     let memory = memory();
-    let world = world(&memory);
+    let world = world(memory);
     *world.server.answer.lock().unwrap() = None;
     let request = AgentRequest {
         agent: "sample agent".to_owned(),
@@ -1143,7 +1247,7 @@ async fn what_the_login_cannot_read_does_not_exist_for_agents() {
             .insert("local".to_owned(), structure.clone());
         outside.server = Some(structure);
     }
-    let world = world(&memory);
+    let world = world(memory);
 
     let refused = world.query(Local, "SELECT * FROM other_db.settings").await;
     let unknown = world.query(Local, "SELECT * FROM other_db.nothing").await;

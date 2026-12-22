@@ -6,6 +6,7 @@
 
 mod plan;
 mod race;
+mod recheck;
 mod reply;
 mod schema;
 
@@ -13,6 +14,7 @@ pub use reply::AgentAnswer;
 
 use std::{
     fmt,
+    pin::pin,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
@@ -24,7 +26,7 @@ use query_pass_domain::{
     activity::{AgentId, AgentOutcome, Completion, EntryId, NewEntry, Question},
     masking::{Rules, decide, error_text},
     ports::{
-        ActivityLog, ApprovalDesk, ApprovalQuestion, CatalogStore, Clock, ConnectError,
+        ActivityLog, ApprovalDesk, ApprovalQuestion, Background, CatalogStore, Clock, ConnectError,
         ConnectionStore, ReadError, ReadExecutor, ReadRows, RightsReader, SecretStore,
         SettingsStore, Standing, StoreError, Tunnels,
     },
@@ -35,10 +37,14 @@ use query_pass_domain::{
 use crate::{connections::Connections, masking_settings::MaskingState};
 use plan::{NoPlan, Plan};
 use race::{First, race};
+use recheck::{Recheck, Rechecks};
 use reply::Reply;
 
-/// From the approval to the answer, whatever a server or the keyring does.
-const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+/// Until the user is asked, whatever a server or the keyring does. An agent waits 3 minutes: for
+/// the start of the app, this, the answer of the user and [`ANSWER_LIMIT`].
+pub const PREPARE_LIMIT: Duration = Duration::from_secs(12);
+/// From the approval to the answer.
+pub const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 /// Written as JSON once more on its way to the agent, it stays below what the MCP server reads.
 /// The log has to hold the same text that the agent gets.
 const MAX_ANSWER: usize = 7 * 1024 * 1024;
@@ -46,7 +52,6 @@ const MAX_ANSWER: usize = 7 * 1024 * 1024;
 const KEPT_OF_TOO_LONG: usize = 1000;
 /// An unknown table can be a new one, but an agent must not keep the servers busy with guesses.
 const RECHECK_PAUSE: Duration = Duration::from_secs(5 * 60);
-const RECHECK_LIMIT: Duration = Duration::from_secs(20);
 /// How long the user is not asked about a query again after refusing it.
 const REFUSAL_LASTS: Duration = Duration::from_secs(10 * 60);
 /// Agents choose their names themselves.
@@ -62,12 +67,14 @@ pub struct AgentRequest {
 }
 
 /// The use case with everything it needs from outside.
-pub struct AgentQueries<S, K, R, T, E, A, C> {
+pub struct AgentQueries<S, K, R, T, E, A, C, B> {
     connections: Connections<S, K, R, T>,
     executor: E,
     approvals: A,
     clock: C,
+    background: B,
     masking: Arc<MaskingState>,
+    rechecks: Rechecks,
     /// When the rights were read again because of an unknown table.
     last_recheck: Mutex<Option<SystemTime>>,
     /// Statements that the user has refused lately. Only `Prod` asks, so all belong to it.
@@ -76,7 +83,7 @@ pub struct AgentQueries<S, K, R, T, E, A, C> {
     running: AtomicUsize,
 }
 
-impl<S, K, R, T, E, A, C> fmt::Debug for AgentQueries<S, K, R, T, E, A, C> {
+impl<S, K, R, T, E, A, C, B> fmt::Debug for AgentQueries<S, K, R, T, E, A, C, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AgentQueries").finish_non_exhaustive()
     }
@@ -116,21 +123,23 @@ impl Drop for Running<'_> {
     }
 }
 
-impl<S, K, R, T, E, A, C> AgentQueries<S, K, R, T, E, A, C>
+impl<S, K, R, T, E, A, C, B> AgentQueries<S, K, R, T, E, A, C, B>
 where
-    S: ConnectionStore + CatalogStore + SettingsStore + ActivityLog + Sync,
-    K: SecretStore + Sync,
-    R: RightsReader + Sync,
-    T: Tunnels + Sync,
+    S: ConnectionStore + CatalogStore + SettingsStore + ActivityLog + Clone + Send + Sync + 'static,
+    K: SecretStore + Clone + Send + Sync + 'static,
+    R: RightsReader + Clone + Send + Sync + 'static,
+    T: Tunnels + Clone + Send + Sync + 'static,
     E: ReadExecutor + Sync,
     A: ApprovalDesk + Sync,
     C: Clock + Sync,
+    B: Background + Sync,
 {
     pub fn new(
         connections: Connections<S, K, R, T>,
         executor: E,
         approvals: A,
         clock: C,
+        background: B,
         masking: Arc<MaskingState>,
     ) -> Self {
         Self {
@@ -138,7 +147,9 @@ where
             executor,
             approvals,
             clock,
+            background,
             masking,
+            rechecks: Rechecks::default(),
             last_recheck: Mutex::default(),
             refusals: Mutex::default(),
             running: AtomicUsize::new(0),
@@ -305,17 +316,22 @@ where
         statement: &ReadStatement,
         environment: Environment,
     ) -> Result<Plan, Reply> {
-        let plan = self.plan(statement, environment).await?;
+        let mut limit = pin!(self.clock.sleep(PREPARE_LIMIT));
+        let plan = self.plan(statement, environment, limit.as_mut()).await?;
         let on = |reply: Reply| reply.on(&plan.profile.connection.settings().name);
-        let id = plan.profile.connection.id();
-        let password = self.password(id).await.map_err(on)?;
-        let compare =
-            self.connections
-                .rights
-                .compare(&plan.profile.connection, &password, plan.read.shape());
-        let standing = match race(compare, self.clock.sleep(RECHECK_LIMIT)).await {
-            First::Left(standing) => standing.map_err(|error| on(not_read(error.into())))?,
-            First::Right(()) => return Err(on(not_read(ConnectError::TooSlow.into()))),
+        let connection = &plan.profile.connection;
+        // The keyring can wait until somebody unlocks it.
+        let comparing = async {
+            let password = self.password(connection.id()).await?;
+            let rights = &self.connections.rights;
+            let standing = rights
+                .compare(connection, &password, plan.read.shape())
+                .await;
+            standing.map_err(|error| not_read(error.into()))
+        };
+        let standing = match race(comparing, limit.as_mut()).await {
+            First::Left(standing) => standing.map_err(on)?,
+            First::Right(()) => return Err(on(not_prepared())),
         };
         match standing {
             Standing::Same => return Ok(plan),
@@ -326,13 +342,19 @@ where
             Standing::OtherServer | Standing::Changed => {}
         }
 
-        tracing::info!(connection = %id, "the tables have changed, reading the rights again");
-        let check = self.connections.check(id);
-        match race(check, self.clock.sleep(RECHECK_LIMIT)).await {
-            First::Left(Ok(_)) => self.plan(statement, environment).await,
-            First::Left(Err(error)) => Err(on(changed().with_note(error.to_string()))),
-            First::Right(()) => Err(on(changed())),
+        tracing::info!(connection = %connection.id(), "the tables have changed, reading the rights again");
+        let recheck = self.read_rights_again(connection.id());
+        match race(recheck.wait(), limit.as_mut()).await {
+            First::Left(Ok(())) => self.plan(statement, environment, limit).await,
+            First::Left(Err(reason)) => Err(on(changed_but_not_read(&reason))),
+            First::Right(()) => Err(on(still_reading())),
         }
+    }
+
+    fn read_rights_again(&self, id: &ProfileId) -> Arc<Recheck> {
+        let (clock, background) = (&self.clock, &self.background);
+        self.rechecks
+            .start(&self.connections, id, clock, background, RECHECK_PAUSE)
     }
 
     async fn password(&self, id: &ProfileId) -> Result<Secret, Reply> {
@@ -348,6 +370,7 @@ where
         &self,
         statement: &ReadStatement,
         environment: Environment,
+        mut limit: impl Future<Output = ()> + Unpin,
     ) -> Result<Plan, Reply> {
         let store = &self.connections.store;
         let mut is_first = true;
@@ -359,23 +382,27 @@ where
                 Err(NoPlan::Refused(reply)) => return Err(reply),
                 Err(NoPlan::UnknownTables(tables)) => {
                     let ids: Vec<_> = profiles.iter().map(|p| p.connection.id().clone()).collect();
-                    if is_first && self.recheck(&ids).await {
+                    if is_first && self.recheck(&ids, &mut limit).await {
                         is_first = false;
                         continue;
                     }
-                    let text = format!(
+                    let mut text = format!(
                         "No available connection knows these tables: {}. List the tables to see \
                          which there are.",
                         plan::names(&tables)
                     );
+                    if self.rechecks.are_running(&ids) {
+                        text += " query-pass is still reading the structure again, so a new \
+                                 table can take a minute to appear.";
+                    }
                     return Err(Reply::refused(AgentOutcome::Refused, text));
                 }
             }
         }
     }
 
-    /// Reads the rights again, but not after every wrong name. Returns whether it was done.
-    async fn recheck(&self, ids: &[ProfileId]) -> bool {
+    /// Reads the rights again, but not after every wrong name. Returns whether it was done in time.
+    async fn recheck(&self, ids: &[ProfileId], limit: impl Future<Output = ()>) -> bool {
         {
             let now = self.clock.now();
             let mut last = self
@@ -392,18 +419,14 @@ where
             *last = Some(now);
         }
         tracing::info!("an agent named an unknown table, reading the rights again");
-        let checks = async {
-            for id in ids {
-                if let Err(error) = self.connections.check(id).await {
-                    // Its text can hold an address.
-                    let reason = format!("{error:?}");
-                    let reason = reason.split(['(', ' ']).next();
-                    tracing::warn!(connection = %id, reason, "rights were not read again");
-                }
+        let started: Vec<_> = ids.iter().map(|id| self.read_rights_again(id)).collect();
+        let ended = async {
+            for recheck in started {
+                // One that failed changes nothing about the others.
+                let _ = recheck.wait().await;
             }
         };
-        let limit = self.clock.sleep(RECHECK_LIMIT);
-        matches!(race(checks, limit).await, First::Left(()))
+        matches!(race(ended, limit).await, First::Left(()))
     }
 
     /// Clears the statement for its server. On `Prod` the user decides. Also returns whether
@@ -593,10 +616,35 @@ fn evaded() -> Reply {
     Reply::refused(AgentOutcome::Refused, text)
 }
 
+/// Reading the structure takes longer than an agent can wait. It goes on without it.
+fn still_reading() -> Reply {
+    let text = "The tables or views behind this query have changed on the server, so nothing has \
+                run. query-pass is reading them again, and this server needs longer. Ask again in \
+                a minute.";
+    Reply::refused(AgentOutcome::Refused, text)
+        .with_note("the tables have changed, and the app was still reading them again")
+}
+
+fn changed_but_not_read(reason: &str) -> Reply {
+    let text = "The tables or views behind this query have changed on the server, and query-pass \
+                could not read them again, so nothing has run. Do not repeat the query. Ask the \
+                user to check this connection in query-pass.";
+    Reply::refused(AgentOutcome::Failed, text).with_note(format!(
+        "the tables have changed and could not be read again: {reason}. Check the connection"
+    ))
+}
+
 fn changed() -> Reply {
     let text = "The tables or views behind this query have changed on the server, so nothing has \
                 run. Ask again.";
     Reply::refused(AgentOutcome::Refused, text)
+}
+
+fn not_prepared() -> Reply {
+    cannot_connect().with_note(
+        "neither the keyring nor the server answered in time. Is the keyring of the desktop \
+         locked?",
+    )
 }
 
 /// The reason can name hosts and logins, so only the user gets it.

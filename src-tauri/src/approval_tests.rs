@@ -351,3 +351,20 @@ async fn asking_and_giving_up_in_a_loop_does_not_fill_the_window() {
     );
     assert_eq!(other.await.unwrap(), Approval::Refused);
 }
+
+/// Otherwise the agent has given up when the user approves, and the user has worked for nothing.
+#[test]
+fn an_answer_comes_before_an_agent_gives_up() {
+    use query_pass_application::agent::{ANSWER_LIMIT as READING, PREPARE_LIMIT};
+
+    // `START_LIMIT` of `query-pass-mcp`, when the app was closed.
+    let start = Duration::from_secs(15);
+    let longest = start + PREPARE_LIMIT + ANSWER_LIMIT + READING;
+
+    let guide = include_str!("../../docs/agents.md");
+    let limit = guide
+        .lines()
+        .find_map(|line| line.strip_prefix("tool_timeout_sec = "));
+    let limit = Duration::from_secs(limit.unwrap().parse().unwrap());
+    assert!(longest < limit, "{longest:?}");
+}

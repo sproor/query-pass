@@ -4,7 +4,8 @@
 
 use std::{
     collections::HashMap,
-    sync::{Mutex, MutexGuard},
+    future::pending,
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use query_pass_domain::{
@@ -19,6 +20,7 @@ use query_pass_domain::{
     schema::{Catalog, Column, Table},
     statement::{Right, Shape, TableShape},
 };
+use tokio::sync::Notify;
 
 pub type Meanwhile = Box<dyn FnOnce(&mut Outside) + Send>;
 
@@ -46,6 +48,10 @@ pub struct Outside {
     pub keyring_is_locked: bool,
     /// Reading fails as well.
     pub keyring_hides_passwords: bool,
+    /// Reading a password waits until somebody unlocks the keyring.
+    pub keyring_waits: bool,
+    /// The rights are read only after a signal, as on a very large server.
+    pub slow_rights: Option<Arc<Notify>>,
 }
 
 #[derive(Default)]
@@ -125,6 +131,9 @@ impl CatalogStore for &Memory {
 
 impl SecretStore for &Memory {
     async fn password(&self, id: &ProfileId) -> Result<Option<Secret>, SecretError> {
+        if self.get().keyring_waits {
+            pending::<()>().await;
+        }
         if self.get().keyring_hides_passwords {
             return Err(SecretError::Locked);
         }
@@ -158,8 +167,12 @@ impl RightsReader for &Memory {
         _connection: &Connection,
         password: &Secret,
     ) -> Result<Catalog, ConnectError> {
+        self.get().checked_with.push(password.clone());
+        let signal = self.get().slow_rights.clone();
+        if let Some(signal) = signal {
+            signal.notified().await;
+        }
         let mut outside = self.get();
-        outside.checked_with.push(password.clone());
         if outside.server_is_down {
             return Err(ConnectError::TooSlow);
         }

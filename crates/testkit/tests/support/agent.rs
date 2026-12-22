@@ -30,6 +30,7 @@ use query_pass_domain::{
     profile::{ConnectionSettings, Environment, ProfileId, Secret, Tls},
 };
 use query_pass_infrastructure::{
+    background::Tasks,
     clock::SystemClock,
     mysql::{AgentReads, MySql},
     sqlite::Storage,
@@ -154,6 +155,7 @@ type Queries = AgentQueries<
     AgentReads<Tunnels>,
     Desk,
     SystemClock,
+    Tasks,
 >;
 
 #[derive(Clone)]
@@ -208,6 +210,7 @@ impl App {
             AgentReads::new(mysql),
             desk.clone(),
             SystemClock,
+            Tasks,
             Arc::clone(&masking),
         );
         let listener = socket::listen(&run.join("query-pass/app.sock")).unwrap();

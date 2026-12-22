@@ -280,3 +280,32 @@ fn a_type_never_overrules_an_exact_rule_or_a_date_of_birth() {
     assert_eq!(kind("card_number", Holds::WholeNumber), Some(Kind::Secret));
     assert_eq!(kind("password_id", Holds::Anything), Some(Kind::Secret));
 }
+
+/// The user has seen the column, so the type corrects only the rules that came with the app.
+#[test]
+fn a_type_never_overrules_a_rule_of_the_user() {
+    let mut rules = Rules::default();
+    let holding = |name: &str, holds| ColumnRef {
+        holds,
+        ..column("users", name)
+    };
+    let own = [
+        ("*salary*", "secret", "gross_salary", Holds::Fraction),
+        ("diagnos*", "secret", "diagnosed_on", Holds::Moment),
+        ("*hiv*", "secret", "is_hiv_positive", Holds::Flag),
+        ("*passport*", "secret", "passport_id", Holds::WholeNumber),
+        ("*residence*", "address", "residence_id", Holds::WholeNumber),
+        ("*shelter*", "address", "in_shelter", Holds::Flag),
+    ];
+    for (_, _, name, holds) in own {
+        assert_eq!(rules.kind_of(&holding(name, holds)), None, "{name}");
+    }
+    for (pattern, kind, ..) in own {
+        let rule = serde_json::json!({"pattern": pattern, "kind": kind});
+        rules.rules.push(serde_json::from_value(rule).unwrap());
+    }
+    for (_, _, name, holds) in own {
+        assert!(rules.kind_of(&holding(name, holds)).is_some(), "{name}");
+    }
+    assert_eq!(rules.kind_of(&holding("email_ok", Holds::Flag)), None);
+}

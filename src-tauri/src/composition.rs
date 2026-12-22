@@ -13,6 +13,7 @@ use query_pass_application::{
     masking_settings::MaskingState,
 };
 use query_pass_infrastructure::{
+    background::Tasks,
     clock::SystemClock,
     keyring::Keyring,
     mysql::{AgentReads, MySql, UserQueries},
@@ -34,7 +35,7 @@ pub struct Services {
     pub store: Storage,
     pub connections: Connections<Storage, Keyring, Server, SshTunnels>,
     pub queries: ManualQueries<Storage, Keyring, Server, SshTunnels, Executor, SystemClock>,
-    pub agents: AgentQueries<Storage, Keyring, Server, SshTunnels, Reads, Desk, SystemClock>,
+    pub agents: AgentQueries<Storage, Keyring, Server, SshTunnels, Reads, Desk, SystemClock, Tasks>,
     pub masking: Arc<MaskingState>,
     pub desk: Desk,
     executor: Executor,
@@ -65,6 +66,7 @@ impl Services {
                 reads.clone(),
                 desk.clone(),
                 SystemClock,
+                Tasks,
                 Arc::clone(&masking),
             ),
             connections,
