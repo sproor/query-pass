@@ -1,0 +1,58 @@
+# AGENTS.md
+
+> Structural map of the project for AI agents and new developers. Update it when the structure changes significantly.
+
+## Project Overview
+
+query-pass is a local Linux desktop app that runs SQL against several MySQL logins and picks the right one for each query. It includes an MCP server that gives AI agents read-only access. The full specification is in `.ai-factory/DESCRIPTION.md`.
+
+## Tech Stack
+
+- **Programming language:** Rust, TypeScript
+- **Framework:** Tauri 2, Vue 3
+- **Database:** MySQL 8 (target), SQLite (local storage)
+- **ORM:** none
+
+## Project Structure
+
+The project is set up but has no application code yet.
+
+```
+query-pass/
+├── .ai-factory/          # Project context for AI agents
+│   ├── config.yaml       # AI Factory settings
+│   ├── DESCRIPTION.md    # Product specification and tech stack
+│   ├── ARCHITECTURE.md   # Architecture rules and target folder structure
+│   └── rules/base.md     # Coding conventions
+├── .claude/skills/       # Third-party skills, installed locally and not committed
+├── skills-lock.json      # Source and exact version of each skill
+└── AGENTS.md             # This file
+```
+
+After cloning, restore the skills with `npx skills install`.
+
+## Key Entry Points
+
+None yet. The planned ones are described in `.ai-factory/ARCHITECTURE.md`.
+
+## Documentation
+
+None yet.
+
+## AI Context Files
+
+| File | Purpose |
+|------|---------|
+| AGENTS.md | This structural map |
+| .ai-factory/DESCRIPTION.md | Product specification, tech stack and security requirements |
+| .ai-factory/ARCHITECTURE.md | Architecture pattern, dependency rules and folder structure |
+| .ai-factory/rules/base.md | Coding conventions |
+
+## Agent Rules
+
+- This repository is public. Never write real hosts, IP addresses, logins, company names, database names or table names into any file or commit message. Use `db.example.com`, `app_db`, `app_user`.
+- Never connect to a real database from tests or while developing. Use a disposable local MySQL.
+- Do not weaken the read-only allowlist, the approval step or masking to make a test pass.
+- Run shell commands one at a time instead of joining them
+  - Wrong: `git checkout main && git pull`
+  - Right: first `git checkout main`, then `git pull origin main`
