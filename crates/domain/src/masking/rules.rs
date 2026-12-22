@@ -54,44 +54,44 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Self {
+        // Wide on purpose: an extra mask can be lifted by an exception, a missed column is shown.
         let defaults: [(Kind, &[&str]); 5] = [
-            (Kind::Email, &["email", "*_email"]),
-            (Kind::Phone, &["phone", "*_phone", "mobile"]),
+            (Kind::Email, &["*email*"]),
+            (Kind::Phone, &["*phone*", "*mobile*"]),
             (
                 Kind::Name,
                 &[
                     "name",
-                    "first_name",
-                    "last_name",
-                    "middle_name",
-                    "full_name",
+                    "login",
+                    "nick*",
+                    "sur*name",
+                    "*first*name",
+                    "*last*name",
+                    "*middle*name",
+                    "*full*name",
+                    "*user*name",
+                    "*customer*name",
+                    "*client*name",
+                    "*contact*name",
+                    "*holder*name",
                 ],
             ),
             (
                 Kind::Address,
-                &[
-                    "address",
-                    "*_address",
-                    "street",
-                    "postcode",
-                    "birth_date",
-                    "ip_address",
-                ],
+                &["*address*", "street", "postcode", "*birth*"],
             ),
             (
                 Kind::Secret,
                 &[
-                    "token",
-                    "*_token",
-                    "password",
-                    "*_password",
+                    "*password*",
+                    "*passwd*",
+                    "*token*",
+                    "*secret*",
                     "*_hash",
-                    "secret",
-                    "*_secret",
-                    "api_key",
-                    "iban",
-                    "card_number",
-                    "passport",
+                    "*passport*",
+                    "*iban*",
+                    "*api*key*",
+                    "*card*number*",
                 ],
             ),
         ];

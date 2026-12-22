@@ -35,8 +35,10 @@ fn email(value: &str) -> Option<String> {
 fn phone(value: &str) -> Option<String> {
     let digits: Vec<_> = value.chars().filter(char::is_ascii_digit).collect();
     let is_plain = |c: char| c.is_ascii_digit() || "+-(). ".contains(c);
+    // Wide rules also match columns such as `phone_checked_on`.
+    let is_date = matches!(value.as_bytes(), [_, _, _, _, b'-', _, _, b'-', _, _]);
     match digits.as_slice() {
-        [_, _, _, _, _, .., tens, ones] if value.chars().all(is_plain) => {
+        [_, _, _, _, _, .., tens, ones] if value.chars().all(is_plain) && !is_date => {
             Some(format!("***{tens}{ones}"))
         }
         _ => None,
@@ -72,6 +74,8 @@ mod tests {
                 ("ivy@localhost", MASKED),
                 ("ivy@example.privatepart", MASKED),
                 ("ivy", MASKED),
+                ("2026-01-31 10:20:30", MASKED),
+                ("17", MASKED),
                 ("Ivy Example <ivy@example.com>", MASKED),
                 ("ivy@example.com, oscar@example.org", MASKED),
                 ("", MASKED),
@@ -90,6 +94,8 @@ mod tests {
                 ("5550142", "***42"),
                 ("550142", MASKED),
                 ("202 555 0142 Ivy", MASKED),
+                ("2026-01-31", MASKED),
+                ("2026-01-31 10:20:30", MASKED),
                 ("", MASKED),
             ],
         );

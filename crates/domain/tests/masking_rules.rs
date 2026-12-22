@@ -22,23 +22,54 @@ fn matches(pattern: &str, name: &str) -> bool {
 #[test]
 fn the_defaults_cover_usual_names() {
     let rules = Rules::default();
-    for (name, kind) in [
-        ("email", Kind::Email),
-        ("Billing_Email", Kind::Email),
-        ("last_name", Kind::Name),
-        ("home_phone", Kind::Phone),
-        ("mobile", Kind::Phone),
-        ("shipping_address", Kind::Address),
-        ("ip_address", Kind::Address),
-        ("birth_date", Kind::Address),
-        ("PASSWORD_HASH", Kind::Secret),
-        ("api_token", Kind::Secret),
-        ("iban", Kind::Secret),
+    for (kind, names) in [
+        (
+            Kind::Email,
+            "email Billing_Email userEmail emails email_address2 email_verified_at",
+        ),
+        (
+            Kind::Phone,
+            "phone home_phone phoneNumber mobile mobileNo phone_id",
+        ),
+        (
+            Kind::Name,
+            "name login nickname nick_name surname first_name lastName billing_first_name \
+             middleName full_name username userName user_name customer_name clientName \
+             contact_person_name cardHolderName",
+        ),
+        (
+            Kind::Address,
+            "address shipping_address ip_address addressLine1 address_id street postcode \
+             birth_date dateOfBirth birthday",
+        ),
+        (
+            Kind::Secret,
+            "PASSWORD_HASH password userPassword passwd api_token accessToken token_id secret \
+             client_secret file_hash passport_no iban customerIban api_key apiKey apikey \
+             card_number creditCardNumber",
+        ),
     ] {
-        assert_eq!(rules.kind_of(&column("users", name)), Some(kind), "{name}");
+        for name in names.split_whitespace() {
+            let found = rules.kind_of(&column("users", name));
+            // `email_address2` is an address as well, and the strictest kind wins.
+            let expected = if name == "email_address2" {
+                Kind::Address
+            } else {
+                kind
+            };
+            assert_eq!(found, Some(expected), "{name}");
+        }
     }
-    for name in ["id", "created_at", "total", "username_count", "emails"] {
-        assert_eq!(rules.kind_of(&column("users", name)), None, "{name}");
+}
+
+#[test]
+fn the_defaults_leave_ordinary_columns_alone() {
+    let rules = Rules::default();
+    for name in "id product_id hostname filename created_at status total price currency country \
+                 table_name brand_name description quantity user_id card_type"
+        .split_whitespace()
+    {
+        assert_eq!(rules.kind_of(&column("orders", name)), None, "{name}");
     }
 }
 
@@ -72,7 +103,6 @@ fn invalid_patterns_and_exceptions_are_refused() {
 
 #[test]
 fn the_strictest_rule_wins() {
-    // `*_address` and `ip_address`, or a rule of the user on top of the defaults.
     let mut rules = Rules::default();
     let own = r#"{"pattern": "email", "kind": "secret"}"#;
     rules.rules.push(serde_json::from_str(own).unwrap());
