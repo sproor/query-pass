@@ -53,9 +53,19 @@ pub struct UserStatement {
 pub enum RunAs {
     /// May be sent again if the connection was lost before it.
     Read,
+    /// `EXPLAIN` of a change. The server refuses it in a read-only session, so it runs in a
+    /// transaction that is never committed.
+    PlanOfChange,
     /// Probably a read, but it could have changed something.
     UnprovenRead,
     Change,
+}
+
+impl RunAs {
+    /// Whether it is proven to change nothing, so it may be sent again.
+    pub fn is_harmless(self) -> bool {
+        matches!(self, Self::Read | Self::PlanOfChange)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,8 +1,8 @@
 error[E0308]: mismatched types
- --> tests/must_not_compile/without_approval.rs:8:19
+ --> tests/must_not_compile/without_approval.rs:9:31
   |
-8 |     executor.read(read, password).await.unwrap()
-  |              ---- ^^^^ expected `&ClearedRead`, found `&CheckedRead`
+9 |     executor.read(AgentId(1), read, password).await.unwrap()
+  |              ----             ^^^^ expected `&ClearedRead`, found `&CheckedRead`
   |              |
   |              arguments to this method are incorrect
   |
@@ -15,10 +15,10 @@ note: method defined here
   |        ^^^^
 
 error[E0308]: mismatched types
-  --> tests/must_not_compile/without_approval.rs:12:19
+  --> tests/must_not_compile/without_approval.rs:13:31
    |
-12 |     executor.read(read, password).await.unwrap()
-   |              ---- ^^^^ expected `&ClearedRead`, found `&ApprovalRequest`
+13 |     executor.read(AgentId(1), read, password).await.unwrap()
+   |              ----             ^^^^ expected `&ClearedRead`, found `&ApprovalRequest`
    |              |
    |              arguments to this method are incorrect
    |

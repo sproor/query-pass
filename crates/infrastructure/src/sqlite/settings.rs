@@ -2,6 +2,7 @@ use query_pass_domain::{
     history::EditorTabs,
     masking::Rules,
     ports::{SettingsStore, StoreError},
+    statement::without_passwords,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -31,7 +32,12 @@ impl SettingsStore for Storage {
     }
 
     async fn save_editor_tabs(&self, tabs: &EditorTabs) -> Result<(), StoreError> {
-        let tabs = tabs.clone();
+        let mut tabs = tabs.clone();
+        for tab in &mut tabs.tabs {
+            if let Some(text) = without_passwords(&tab.text) {
+                tab.text = text;
+            }
+        }
         self.run("save the editor tabs", move |database| {
             save(database, TABS, &tabs)
         })

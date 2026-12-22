@@ -187,7 +187,7 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
                 self.answer(answer, Err(error));
                 is_clean
             }
-            (Ok(Some(prepared)), RunAs::Read | RunAs::UnprovenRead) => {
+            (Ok(Some(prepared)), RunAs::Read | RunAs::PlanOfChange | RunAs::UnprovenRead) => {
                 self.read(&mut session, &target, &prepared, answer).await
             }
             (Ok(prepared), _) => self.change(&mut session, &target, prepared, answer).await,
@@ -211,7 +211,7 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
                 | ConnectError::Unreachable(_)
                 | ConnectError::Tunnel(TunnelError::Ended(_))
         );
-        if self.statement.run_as != RunAs::Read || !is_lost {
+        if !self.statement.run_as.is_harmless() || !is_lost {
             return Err(error);
         }
         tracing::info!(connection = %self.statement.connection.id(), "connecting once more");
@@ -229,6 +229,15 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
         let mut session = opened.await?;
         let limit = format!("SET SESSION net_write_timeout = {WRITE_LIMIT_SECONDS}");
         execute(&mut session.conn, &limit).await?;
+        // A view can call a function that changes data, and the app may not know it.
+        match self.statement.run_as {
+            RunAs::Read => {
+                execute(&mut session.conn, "SET SESSION TRANSACTION READ ONLY").await?;
+                execute(&mut session.conn, "START TRANSACTION READ ONLY").await?;
+            }
+            RunAs::PlanOfChange => execute(&mut session.conn, "START TRANSACTION").await?,
+            RunAs::UnprovenRead | RunAs::Change => {}
+        }
         Ok(session)
     }
 
@@ -367,7 +376,7 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
             ended = &mut work => return ended.map_err(|error| self.explain(&error)),
             () = stopped(self.stopped.clone()) => self.end(target, work).await,
         };
-        let is_change = self.statement.run_as != RunAs::Read;
+        let is_change = !self.statement.run_as.is_harmless();
         match ended {
             Some(Ok(done)) => Ok(done),
             Some(Err(Error::Server(error))) if error.code == INTERRUPTED => {
@@ -404,7 +413,7 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
                 message: error.message.clone(),
             },
             Error::Other(other) if other.is::<LocalInfileError>() => ExecuteError::LocalFile,
-            _ if self.statement.run_as == RunAs::Read => ExecuteError::Lost,
+            _ if self.statement.run_as.is_harmless() => ExecuteError::Lost,
             _ => ExecuteError::Unknown,
         }
     }

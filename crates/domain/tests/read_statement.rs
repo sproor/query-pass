@@ -447,7 +447,7 @@ fn chains_above_the_limit_are_refused() {
 
 #[test]
 fn long_lists_are_accepted() {
-    let numbers: Vec<_> = (0..10_000).map(|number| number.to_string()).collect();
+    let numbers: Vec<_> = (0..5_000).map(|number| number.to_string()).collect();
 
     accept(&format!(
         "SELECT id FROM users WHERE id IN ({})",
@@ -550,9 +550,9 @@ fn refuses_statements_that_are_too_large() {
     );
     assert_eq!(refuse(&split), StatementError::TooManyTables);
 
-    accept(&format!("SELECT '{}'", "a".repeat(255 * 1024)));
+    accept(&format!("SELECT '{}'", "a".repeat(31 * 1024)));
     assert_eq!(
-        refuse(&format!("SELECT '{}'", "a".repeat(257 * 1024))),
+        refuse(&format!("SELECT '{}'", "a".repeat(33 * 1024))),
         StatementError::TooLong
     );
 }

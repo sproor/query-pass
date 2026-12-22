@@ -2,6 +2,7 @@ use query_pass_domain::{
     history::{HistoryEntry, Outcome, SavedEntry},
     ports::{HistoryStore, StoreError},
     profile::ProfileId,
+    statement::without_passwords,
 };
 use rusqlite::{Row, params};
 
@@ -12,7 +13,14 @@ use super::{
 
 impl HistoryStore for Storage {
     async fn add_to_history(&self, entry: &HistoryEntry) -> Result<(), StoreError> {
-        let entry = entry.clone();
+        let mut entry = entry.clone();
+        if let Some(sql) = without_passwords(&entry.sql) {
+            entry.sql = sql;
+            if let Outcome::Failed(error) = &mut entry.outcome {
+                // The server quotes the statement.
+                error.truncate(error.find(':').unwrap_or(0));
+            }
+        }
         self.run("save the query in the history", move |database| {
             let (outcome, error) = match &entry.outcome {
                 Outcome::Succeeded => ("succeeded", None),

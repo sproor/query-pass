@@ -528,9 +528,20 @@ fn a_view_that_calls_a_function_makes_a_read_unproven() {
     for sql in [
         "SELECT * FROM plain",
         "SELECT * FROM closed",
-        "SELECT * FROM nothing",
+        "SELECT * FROM information_schema.TABLES",
     ] {
         assert!(matches!(kind(sql), StatementKind::Read { .. }), "{sql}");
+    }
+    // It can be a view that was made after the last check.
+    for sql in [
+        "SELECT * FROM nothing",
+        "SELECT * FROM other_db.products",
+        "EXPLAIN SELECT * FROM nothing",
+    ] {
+        let StatementKind::UnprovenRead { reason, .. } = kind(sql) else {
+            panic!("runs without a question: {sql}");
+        };
+        assert!(matches!(reason, StatementError::UnknownTable(_)), "{sql}");
     }
 }
 

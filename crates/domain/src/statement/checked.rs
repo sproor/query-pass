@@ -13,6 +13,7 @@ use super::{
     ReadStatement, TableRef,
     allowlist::{self, Findings},
     error::{Effect, StatementError},
+    is_system_database,
     parse::{Source, on_large_stack},
     tokens,
 };
@@ -127,7 +128,8 @@ impl CheckedRead {
 }
 
 /// The first view behind these tables that could do more than read. For the user it makes a read
-/// unproven. A view whose definition the login may not see is no reason to ask.
+/// unproven, and so does a table that the app does not know: it can be a new view. A view whose
+/// definition the login may not see is no reason to ask, because the session is read-only.
 pub(super) fn called_function<'a>(
     tables: impl IntoIterator<Item = &'a TableRef>,
     with_names: &[TableRef],
@@ -143,6 +145,12 @@ pub(super) fn called_function<'a>(
                     view,
                     reason: Box::new(reason),
                 })
+            }
+            // Everybody can read these, and nothing about them is remembered.
+            CheckError::Unknown(table)
+                if !table.database.as_deref().is_some_and(is_system_database) =>
+            {
+                Some(StatementError::UnknownTable(table.to_string()))
             }
             _ => None,
         })

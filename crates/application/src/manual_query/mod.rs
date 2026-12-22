@@ -22,7 +22,10 @@ use query_pass_domain::{
         UserStatement,
     },
     profile::{Environment, Profile, ProfileId},
-    statement::{StatementError, StatementKind, Warning, classify, single_statement, statement_at},
+    statement::{
+        StatementError, StatementKind, Warning, classify, has_left_out_password, single_statement,
+        statement_at,
+    },
 };
 
 use crate::connections::Connections;
@@ -182,10 +185,13 @@ where
     pub async fn prepare(&self, request: Request) -> Result<Prepared, StoreError> {
         let selection = request.selection.clone();
         let found = statement_at(&request.text, request.cursor, selection).unwrap_or_default();
-        let sql = match single_statement(found) {
+        let mut sql = match single_statement(found) {
             Ok(sql) => sql.to_owned(),
             Err(reason) => return Ok(Prepared::Refused(reason)),
         };
+        if has_left_out_password(&sql) {
+            return Ok(Prepared::Refused(StatementError::PasswordLeftOut));
+        }
         let kind = classify(&sql);
         if let StatementKind::Unsupported { reason } = kind {
             return Ok(Prepared::Refused(reason));
@@ -197,26 +203,41 @@ where
             Some(id) => candidates.picked(id, &kind, database),
             None => candidates.automatic(request.environment, &kind, database),
         };
-        let target = match target {
+        let mut target = match target {
             Ok(target) => target,
             Err(reason) => return Ok(Prepared::NoTarget(reason)),
         };
         // Only now it is known which views it reads.
-        let kind = match candidates.catalog(target.connection.id()) {
-            Some(catalog) => kind.in_catalog(catalog, target.database.as_deref()),
-            None => kind,
-        };
+        let catalog = candidates.catalog(target.connection.id());
+        let unknown = target::unknown_catalog();
+        let kind = kind.in_catalog(catalog.unwrap_or(&unknown), target.database.as_deref());
 
         let (reason, warnings) = match kind {
             StatementKind::Read { .. } | StatementKind::Inspection { .. } => {
+                let run_as = if target::plans_change(&kind) {
+                    RunAs::PlanOfChange
+                } else {
+                    RunAs::Read
+                };
                 let order = Order {
                     target,
                     sql,
-                    run_as: RunAs::Read,
+                    run_as,
                 };
                 let finished = self.run(&request.run, order).await;
-                self.remember(&request.run, &finished).await;
-                return Ok(Prepared::Finished(finished));
+                if !is_change_in_a_read(&finished.result) {
+                    self.remember(&request.run, &finished).await;
+                    return Ok(Prepared::Finished(finished));
+                }
+                // Nothing has changed: its session is read-only. So it is no plain read, and the
+                // user decides.
+                self.state().running.remove(&request.run);
+                target = finished.target;
+                sql = finished.sql;
+                (
+                    ConfirmationReason::UnprovenRead(StatementError::ChangesData),
+                    Vec::new(),
+                )
             }
             StatementKind::UnprovenRead { reason, .. } => {
                 (ConfirmationReason::UnprovenRead(reason), Vec::new())
@@ -422,6 +443,21 @@ fn is_fresh(waiting: &Waiting, now: SystemTime) -> bool {
     // A clock that went back gives an error. Then the age is not known.
     let age = now.duration_since(waiting.since);
     age.is_ok_and(|age| age < CONFIRMATION_LIMIT)
+}
+
+/// `Cannot execute statement in a READ ONLY transaction`
+const READ_ONLY_TRANSACTION: u16 = 1792;
+
+/// A function behind a view can change data. The app knows it only from the server when the view
+/// is new or its definition cannot be seen.
+fn is_change_in_a_read(result: &Result<Answer, RunError>) -> bool {
+    matches!(
+        result,
+        Err(RunError::Execute(ExecuteError::Server {
+            code: READ_ONLY_TRANSACTION,
+            ..
+        }))
+    )
 }
 
 fn outcome(result: &Result<Answer, RunError>) -> Outcome {

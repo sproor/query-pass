@@ -699,8 +699,18 @@ async fn a_picked_connection_is_used_whatever_is_remembered_about_it() {
         finished(prepared.await.unwrap()).target.why,
         Why::PickedByHand
     );
+    // Nothing is known about this server, so the table could be a view that changes data.
     let prepared = queries.prepare(picked("SELECT id FROM app_db.unseen", "new"));
-    finished(prepared.await.unwrap());
+    let Prepared::Confirm(confirmation) = prepared.await.unwrap() else {
+        panic!("no confirmation");
+    };
+    let reason = StatementError::UnknownTable("app_db.unseen".to_owned());
+    assert_eq!(
+        confirmation.reason,
+        ConfirmationReason::UnprovenRead(reason)
+    );
+    let run = RunId("confirm".to_owned());
+    queries.confirm(confirmation.id, &run).await.unwrap();
 
     let received = world.executor.received();
     assert_eq!(
@@ -867,4 +877,15 @@ async fn suggestions_come_from_every_connection_of_the_environment() {
     let tables = &found["app_db"];
     assert_eq!(tables.keys().collect::<Vec<_>>(), ["orders", "users"]);
     assert!(tables["users"].contains("name"));
+}
+
+#[tokio::test]
+async fn a_password_that_was_left_out_never_runs() {
+    let world = World::usual();
+    let queries = world.queries();
+
+    let sql = "ALTER USER USER() IDENTIFIED BY '***'";
+    let prepared = queries.prepare(picked(sql, "main")).await.unwrap();
+
+    assert_eq!(prepared, Prepared::Refused(StatementError::PasswordLeftOut));
 }

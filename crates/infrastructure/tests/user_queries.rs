@@ -393,9 +393,11 @@ async fn a_statement_that_cannot_be_prepared_goes_out_as_text() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_value_is_named_and_nothing_runs() {
     let server = Server::start().unwrap();
-    let sql = "DELETE FROM orders WHERE id > ?";
 
-    for run_as in [RunAs::Read, RunAs::Change] {
+    for (sql, run_as) in [
+        ("SELECT * FROM orders WHERE id > ?", RunAs::Read),
+        ("DELETE FROM orders WHERE id > ?", RunAs::Change),
+    ] {
         let refused = queries().run_once(&server, sql, run_as).await;
         assert_eq!(refused, Err(ExecuteError::Placeholder));
     }
@@ -458,11 +460,31 @@ async fn inspections_can_be_prepared() {
         "SHOW FULL PROCESSLIST",
         "DESCRIBE users",
         "EXPLAIN SELECT * FROM users",
-        "EXPLAIN DELETE FROM users",
     ] {
         let answer = queries.run_once(&server, sql, RunAs::Read).await;
         assert!(!page(answer.unwrap()).rows.is_empty(), "{sql}");
     }
+    let sql = "EXPLAIN DELETE FROM users";
+    let answer = queries.run_once(&server, sql, RunAs::PlanOfChange).await;
+    assert!(!page(answer.unwrap()).rows.is_empty());
+}
+
+/// The app may be wrong about a view, so the server has to stop a change by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_runs_as_a_read_changes_nothing() {
+    let server = Server::start().unwrap();
+    let queries = queries();
+
+    let sql = "DELETE FROM users";
+    let refused = queries.run_once(&server, sql, RunAs::Read).await;
+    assert!(matches!(
+        refused,
+        Err(ExecuteError::Server { code: 1792, .. })
+    ));
+    let _ = queries.run_once(&server, sql, RunAs::PlanOfChange).await;
+
+    let left = "SELECT COUNT(*) > 0 FROM app_db.users";
+    assert_eq!(server.run_as_root(left).unwrap(), "1\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]

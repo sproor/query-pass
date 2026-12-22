@@ -74,6 +74,11 @@ struct Needs<'a> {
     reason: Option<&'a StatementError>,
 }
 
+/// Whether it is the plan of a change, which the server makes only where the change could run.
+pub(super) fn plans_change(kind: &StatementKind) -> bool {
+    matches!(kind, StatementKind::Inspection { .. }) && needs(kind).is_change
+}
+
 fn needs(kind: &StatementKind) -> Needs<'_> {
     let (known, is_change, reason) = match kind {
         // A read-only server refuses even the plan of a change.
@@ -278,7 +283,7 @@ impl Candidates {
     }
 }
 
-fn unknown_catalog() -> Catalog {
+pub(super) fn unknown_catalog() -> Catalog {
     Catalog {
         table_names: TableNames::CaseSensitive,
         read_only: false,

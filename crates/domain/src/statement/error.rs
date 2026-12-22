@@ -41,6 +41,12 @@ pub enum StatementError {
     FunctionSpelling(String),
     #[error("the name {0} differs only in case from a WITH name")]
     AmbiguousName(String),
+    #[error("the app does not know the table {0} yet, so it could be a view that changes data")]
+    UnknownTable(String),
+    #[error("the server says that it changes data")]
+    ChangesData,
+    #[error("the app does not keep passwords: write yours in the place of '***'")]
+    PasswordLeftOut,
     #[error("INTO is not allowed")]
     Into,
     #[error("locking reads are not allowed")]
@@ -94,6 +100,8 @@ impl StatementError {
             | Self::Length(_)
             | Self::AmbiguousName(_) => Effect::Harmless,
             Self::OptimizerHint
+            | Self::UnknownTable(_)
+            | Self::ChangesData
             | Self::ShowFilter
             | Self::PlanOfChange
             | Self::View { .. }
@@ -101,6 +109,7 @@ impl StatementError {
             | Self::UnknownFunction(_)
             | Self::FunctionSpelling(_) => Effect::Unproven,
             Self::Empty
+            | Self::PasswordLeftOut
             | Self::TooLong
             | Self::TooManyTables
             | Self::Unreadable(_)

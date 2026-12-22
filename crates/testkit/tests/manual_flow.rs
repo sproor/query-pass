@@ -18,8 +18,8 @@ use query_pass_application::{
     },
 };
 use query_pass_domain::{
-    history::Outcome,
-    ports::{Answer, ExecuteError, HistoryStore, RunId, SecretError, SecretStore},
+    history::{EditorTab, EditorTabs, Outcome},
+    ports::{Answer, ExecuteError, HistoryStore, RunId, SecretError, SecretStore, SettingsStore},
     profile::{ConnectionSettings, Environment, ProfileId, Secret, Tls},
     result::Value,
     statement::Warning,
@@ -455,4 +455,81 @@ async fn an_old_right_is_noticed(app: &App) {
         panic!("{next:?}")
     };
     assert_eq!(missing[0].needs[0].table.name, "orders");
+}
+
+/// Whatever the app knows about a view: a read changes nothing without a confirmation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_that_changes_data_needs_a_confirmation() {
+    let app = App::start().await;
+    app.main
+        .run_as_root(
+            "CREATE TABLE app_db.log (x INT);
+             GRANT ALL ON app_db.* TO app_user@'%';
+             DELIMITER //
+             CREATE FUNCTION app_db.touch() RETURNS INT DETERMINISTIC MODIFIES SQL DATA
+                 BEGIN INSERT INTO app_db.log VALUES (1); RETURN 1; END //
+             DELIMITER ;
+             CREATE OR REPLACE VIEW app_db.user_contacts AS
+                 SELECT id, app_db.touch() AS contact FROM app_db.users;
+             CREATE VIEW app_db.fresh AS SELECT id, app_db.touch() AS t FROM app_db.products",
+        )
+        .unwrap();
+
+    // The definition is an old one, and the other view is not known at all.
+    for (sql, profile) in [
+        ("SELECT * FROM user_contacts", "main"),
+        ("SELECT * FROM app_db.fresh", "main"),
+        ("EXPLAIN SELECT 1 FROM app_db.fresh", "main"),
+    ] {
+        let confirmation = app.confirmation(picked(Prod, sql, profile)).await;
+        assert!(matches!(
+            confirmation.reason,
+            ConfirmationReason::UnprovenRead(_)
+        ));
+        assert_eq!(app.count("app_db.log"), "0", "{sql}");
+    }
+
+    let confirmation = app
+        .confirmation(picked(Prod, "SELECT * FROM app_db.fresh", "main"))
+        .await;
+    let done = app.queries.confirm(confirmation.id, &run("confirm")).await;
+    assert!(done.unwrap().result.is_ok());
+    assert_eq!(app.count("app_db.log"), "2");
+    // Only what has run is in the history.
+    let sql: Vec<_> = app.history().await.into_iter().map(|e| e.0).collect();
+    assert_eq!(sql, ["SELECT * FROM app_db.fresh"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_history_and_the_tabs_keep_no_password() {
+    let app = App::start().await;
+    let secret = "brand-new-sample-secret";
+    let sql = format!("ALTER USER USER() IDENTIFIED BY '{secret}'");
+    let confirmation = app.confirmation(picked(Prod, &sql, "main")).await;
+    let done = app.queries.confirm(confirmation.id, &run("confirm")).await;
+    assert!(done.unwrap().result.is_ok());
+    let broken = format!("ALTER USER USER() IDENTIFIED BY '{secret}' nonsense");
+    let confirmation = app.confirmation(picked(Prod, &broken, "main")).await;
+    let _ = app.queries.confirm(confirmation.id, &run("confirm")).await;
+    let tab = |text: &str| EditorTab {
+        title: "Query 1".to_owned(),
+        text: text.to_owned(),
+    };
+    let tabs = EditorTabs {
+        tabs: vec![tab(&sql), tab("SELECT 'Ivy'")],
+        active: 0,
+    };
+    app.store.save_editor_tabs(&tabs).await.unwrap();
+
+    let kept = "ALTER USER USER() IDENTIFIED BY '***'";
+    assert_eq!(app.history().await[1].0, kept);
+    let tabs = app.store.editor_tabs().await.unwrap();
+    assert_eq!(tabs.tabs, [tab(kept), tab("SELECT 'Ivy'")]);
+    for file in std::fs::read_dir(app._dir.path()).unwrap().flatten() {
+        let bytes = std::fs::read(file.path()).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(secret),
+            "{file:?}"
+        );
+    }
 }
