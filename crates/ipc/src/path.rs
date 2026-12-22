@@ -17,6 +17,12 @@ pub fn socket_path() -> Result<PathBuf, NoRuntimeDir> {
     path_in(given.filter(|dir| dir.is_absolute())).map_err(|_| NoRuntimeDir)
 }
 
+/// Stands next to the socket after the user has quit the app. Until the user opens it again, no
+/// agent may start it. The directory is emptied at the end of the session, and the mark with it.
+pub fn quit_mark(socket: &Path) -> PathBuf {
+    socket.with_file_name("closed-by-user")
+}
+
 fn path_in(given: Option<PathBuf>) -> io::Result<PathBuf> {
     let user = fs::metadata("/proc/self")?.uid();
     let dir = given.unwrap_or_else(|| Path::new("/run/user").join(user.to_string()));

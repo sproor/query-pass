@@ -373,3 +373,19 @@ async fn every_question_arrives_as_it_was_asked() {
     ];
     assert_eq!(asked, expected);
 }
+
+/// Its questions would stay open, and an approval would run them for nobody.
+#[tokio::test(start_paused = true)]
+async fn an_agent_that_never_reads_loses_everything_that_waits() {
+    let app = App::start();
+    let mut silent = app.connect().await;
+    silent.ask(1, "wait").await;
+    silent.ask(2, "large").await;
+    while app.echo.asked.lock().unwrap().len() < 2 {
+        sleep(Duration::from_millis(1)).await;
+    }
+
+    sleep(WRITE_LIMIT + Duration::from_secs(1)).await;
+
+    app.wait_for_ended(1).await;
+}

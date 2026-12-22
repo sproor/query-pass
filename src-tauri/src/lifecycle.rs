@@ -7,7 +7,7 @@ use query_pass_application::{
     agent::{AgentAnswer, AgentRequest},
 };
 use query_pass_infrastructure::clock::SystemClock;
-use query_pass_ipc::socket_path;
+use query_pass_ipc::{quit_mark, socket_path};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent, async_runtime::spawn};
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -27,6 +27,31 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub fn is_background(arguments: impl IntoIterator<Item = String>) -> bool {
     arguments.into_iter().any(|argument| argument == BACKGROUND)
+}
+
+/// The user has chosen "Quit": agents must not bring the app back.
+pub(crate) fn quit(app: &AppHandle) {
+    let marked = socket_path()
+        .map_err(std::io::Error::other)
+        .and_then(|socket| std::fs::write(quit_mark(&socket), ""));
+    if let Err(error) = marked {
+        tracing::warn!(%error, "agents can start the app again");
+    }
+    app.exit(0);
+}
+
+/// Whether the app may start. Only the user can lift the mark, by opening it.
+pub fn may_start(is_background: bool) -> bool {
+    let Ok(socket) = socket_path() else {
+        return true;
+    };
+    let mark = quit_mark(&socket);
+    if is_background {
+        return !mark.exists();
+    }
+    // Usually there is none.
+    let _ = std::fs::remove_file(mark);
+    true
 }
 
 pub(crate) fn started(app: &AppHandle, is_background: bool) -> tauri::Result<()> {

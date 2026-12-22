@@ -9,7 +9,7 @@ use tauri::{
     tray::TrayIconBuilder,
 };
 
-use crate::{composition::Services, windows};
+use crate::{composition::Services, lifecycle, windows};
 
 const TRAY: &str = "tray";
 const OPEN: &str = "open";
@@ -26,7 +26,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
                 app.state::<Services>().masking.turn_on();
                 refresh(app);
             }
-            QUIT => app.exit(0),
+            QUIT => lifecycle::quit(app),
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {

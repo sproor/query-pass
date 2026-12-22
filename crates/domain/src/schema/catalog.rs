@@ -123,6 +123,10 @@ impl Column {
         }
     }
 
+    pub fn is_readable(&self) -> bool {
+        self.rights.contains(&Right::Select)
+    }
+
     /// Holds text, so it could hold personal data.
     pub fn is_text(&self) -> bool {
         let data_type = self.data_type.to_ascii_lowercase();

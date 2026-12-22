@@ -5,6 +5,7 @@ use query_pass_domain::{
     masking::{Analysis, analyse},
     ports::{CatalogStore, ConnectionStore, StoreError},
     profile::{Caller, Decision, Environment, Profile, Request, select},
+    schema::{Catalog, Column},
     statement::{CheckedRead, Need, ReadStatement, Right, TableRef},
 };
 
@@ -50,7 +51,8 @@ where
         if settings.environment != environment || !settings.available_to_agents {
             continue;
         }
-        if let Some(catalog) = store.catalog(connection.id()).await? {
+        if let Some(mut catalog) = store.catalog(connection.id()).await? {
+            keep_readable(&mut catalog);
             profiles.push(Profile {
                 connection,
                 catalog,
@@ -58,6 +60,19 @@ where
         }
     }
     Ok(profiles)
+}
+
+/// What a login cannot read does not exist for an agent, neither in a list nor in the text of a
+/// refusal.
+fn keep_readable(catalog: &mut Catalog) {
+    for database in &mut catalog.databases {
+        for table in &mut database.tables {
+            let before = table.columns.len();
+            table.columns.retain(Column::is_readable);
+            table.has_hidden_columns |= table.columns.len() < before;
+        }
+        database.tables.retain(|table| !table.columns.is_empty());
+    }
 }
 
 pub(super) fn plan(

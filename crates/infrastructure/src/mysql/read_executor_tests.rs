@@ -106,7 +106,7 @@ async fn the_server_refuses_changes_that_the_rules_let_through() {
         "SELECT touch()",
         "SELECT id FROM users FOR UPDATE; DELETE FROM orders",
     ] {
-        let refused = reads.run(order(&server, sql)).await;
+        let refused = reads.run(AgentId(1), order(&server, sql)).await;
         let code = match refused {
             Err(ReadError::Server { code, .. }) => code,
             other => panic!("{sql}\n{other:?}"),
@@ -139,7 +139,7 @@ async fn at_most_500_rows_come_back() {
 
     for (wanted, rows, truncated) in [(499, 499, false), (500, 500, false), (501, 500, true)] {
         let sql = format!("SELECT id FROM many ORDER BY id LIMIT {wanted}");
-        let read = reads.run(order(&server, &sql)).await.unwrap();
+        let read = reads.run(AgentId(1), order(&server, &sql)).await.unwrap();
         assert_eq!((read.rows.len(), read.truncated), (rows, truncated));
         assert_eq!(read.columns[0].table, "many");
     }
@@ -164,12 +164,12 @@ async fn the_rest_of_a_large_table_is_not_downloaded() {
 
     let reads = reads(LIMITS);
     let read = reads
-        .run(order(&server, "SELECT * FROM large"))
+        .run(AgentId(1), order(&server, "SELECT * FROM large"))
         .await
         .unwrap();
 
     assert!(read.truncated);
-    // Four whole rows of 220 kB fit into 1 MiB.
+    // Whole rows of 220 kB fit into 1 MiB.
     assert_eq!(read.rows.len(), 5);
     wait_until("the end of all connections", 5, || {
         connections(&server) == 0
@@ -191,7 +191,7 @@ async fn one_huge_value_is_left_out_as_a_whole() {
 
     let reads = reads(LIMITS);
     let read = reads
-        .run(order(&server, "SELECT id, body FROM docs"))
+        .run(AgentId(1), order(&server, "SELECT id, body FROM docs"))
         .await
         .unwrap();
 
@@ -209,7 +209,7 @@ async fn a_slow_query_is_stopped_and_gone() {
     let started = Instant::now();
 
     let sql = "SELECT id FROM users WHERE SLEEP(60) = 0";
-    let stopped = reads(SHORT).run(order(&server, sql)).await;
+    let stopped = reads(SHORT).run(AgentId(1), order(&server, sql)).await;
 
     let error = ReadError::TooSlow {
         may_still_run: false,
@@ -230,7 +230,7 @@ async fn a_query_that_nobody_waits_for_is_stopped() {
     let running = "SELECT COUNT(*) FROM performance_schema.processlist WHERE INFO LIKE '%SLEEP(20)%' \
                    AND USER = 'app_user'";
     {
-        let read = reads.run(order(&server, sql));
+        let read = reads.run(AgentId(1), order(&server, sql));
         let started = wait_until("the start", 5, || count(&server, running) == 1);
         tokio::select! {
             _ = read => panic!("it ended by itself"),
@@ -250,11 +250,11 @@ async fn stuck_queries_keep_their_places() {
     let server = Server::start().unwrap();
     make_long_texts(&server);
     let reads = reads(SHORT);
-    let stuck = |_| {
+    let stuck = |agent| {
         let (reads, order) = (reads.clone(), order(&server, STUBBORN));
-        tokio::spawn(async move { reads.run(order).await })
+        tokio::spawn(async move { reads.run(AgentId(agent), order).await })
     };
-    let stuck: Vec<_> = (0..MAX_AT_ONCE).map(stuck).collect();
+    let stuck: Vec<_> = (0..4).map(stuck).collect();
     for read in stuck {
         let error = ReadError::TooSlow {
             may_still_run: true,
@@ -263,9 +263,76 @@ async fn stuck_queries_keep_their_places() {
     }
 
     // All four have their answers, but the server still works on them.
-    let fifth = reads.run(order(&server, "SELECT 1")).await;
+    let fifth = reads.run(AgentId(5), order(&server, "SELECT 1")).await;
     assert_eq!(fifth, Err(ReadError::Busy));
 
     wait_until("a free place", 100, || !reads.is_busy()).await;
-    assert!(reads.run(order(&server, "SELECT 1")).await.is_ok());
+    assert!(
+        reads
+            .run(AgentId(1), order(&server, "SELECT 1"))
+            .await
+            .is_ok()
+    );
+}
+
+fn local(order: Order) -> Order {
+    let mut settings = order.connection.settings().clone();
+    settings.environment = Environment::Local;
+    Order {
+        connection: Connection::new(settings).unwrap(),
+        ..order
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_agent_cannot_take_all_places() {
+    let server = Server::start().unwrap();
+    let reads = reads(Limits {
+        place: Duration::from_secs(1),
+        ..LIMITS
+    });
+    let running = "SELECT COUNT(*) FROM performance_schema.processlist WHERE INFO LIKE '%SLEEP(%' \
+                   AND USER = 'app_user'";
+    let start = |agent, order: Order| {
+        let reads = reads.clone();
+        tokio::spawn(async move { reads.run(AgentId(agent), order).await })
+    };
+    let slow = || local(order(&server, "SELECT id FROM users WHERE SLEEP(15) = 1"));
+    let quick = || order(&server, "SELECT 1");
+
+    let looping: Vec<_> = (0..8).map(|_| start(1, slow())).collect();
+    wait_until("two of them", 5, || count(&server, running) == 2).await;
+    assert!(start(2, local(quick())).await.unwrap().is_ok());
+
+    // A second agent does the same. An approved read still finds a place.
+    let other: Vec<_> = (0..8).map(|_| start(2, slow())).collect();
+    wait_until("three of them", 5, || count(&server, running) == 3).await;
+    let busy = start(3, local(quick())).await.unwrap();
+    assert_eq!(busy, Err(ReadError::Busy));
+    assert!(start(3, quick()).await.unwrap().is_ok());
+    // Also when all others are turned away, there are never more.
+    assert_eq!(count(&server, running), 3);
+    for task in looping.into_iter().chain(other) {
+        task.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_values_count_as_well() {
+    let server = Server::start().unwrap();
+    let from = (0..9).map(|index| format!("users t{index}"));
+    let from = from.collect::<Vec<_>>().join(", ");
+    let select = |columns: usize| {
+        let sql = format!("SELECT {} FROM {from}", vec!["''"; columns].join(", "));
+        order(&server, &sql)
+    };
+    let reads = reads(LIMITS);
+
+    let read = reads.run(AgentId(1), select(4000)).await.unwrap();
+    assert!(read.truncated);
+    assert_eq!(read.rows.len(), MAX_BYTES / (4000 * CELL_COST));
+
+    let refused = reads.run(AgentId(1), select(4097)).await;
+    assert_eq!(refused, Err(ReadError::TooManyColumns));
+    wait_until("a free place", 5, || !reads.is_busy()).await;
 }

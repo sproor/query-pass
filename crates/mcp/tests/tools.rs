@@ -392,7 +392,15 @@ impl Program {
         if let Some(display) = display {
             command.env("WAYLAND_DISPLAY", display);
         }
-        let mut child = command.spawn().unwrap();
+        // While another test starts a process, that one can hold the copy open for writing.
+        let mut child = loop {
+            match command.spawn() {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                child => break child.unwrap(),
+            }
+        };
         let input = child.stdin.take();
         let output = BlockingReader::new(child.stdout.take().unwrap());
         let mut process = Process {
@@ -531,6 +539,50 @@ async fn without_a_graphical_session_the_agent_hears_why() {
     let (text, process) = within(move || (process.query(), process)).await;
 
     assert!(text.contains("graphical session"), "{text}");
+    within(move || process.finish()).await;
+    assert_eq!(program.starts(), Vec::<Vec<String>>::new());
+}
+
+/// The app has to notice that nobody waits, or it goes on asking the user.
+#[tokio::test]
+async fn an_answer_that_cannot_be_read_ends_the_connection_on_both_sides() {
+    let (_dir, socket) = place();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = connect(&socket).await;
+    let app = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (reader, mut writer) = stream.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        // Two questions, and a reply that belongs to neither.
+        for _ in 0..2 {
+            lines.next_line().await.unwrap().unwrap();
+        }
+        let _ = writer.write_all(b"nonsense\n").await;
+        // The end comes although `writer` is still open.
+        let end = async { while let Ok(Some(_)) = lines.next_line().await {} };
+        timeout(Duration::from_secs(5), end).await.unwrap();
+    };
+
+    let (one, other, ()) =
+        tokio::join!(query(&client, "SELECT 2"), query(&client, "SELECT 3"), app);
+
+    for result in [one, other] {
+        let (text, is_error) = read(&result);
+        assert!(is_error && text.contains("cannot be read"), "{text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_does_not_start_what_the_user_has_closed() {
+    let program = Program::new();
+    program.put_app_into("bin");
+    let mark = query_pass_ipc::quit_mark(&program.socket());
+    fs::write(&mark, "").unwrap();
+    let mut process = program.run(Some("wayland-0"));
+
+    let (text, process) = within(move || (process.query(), process)).await;
+
+    assert!(text.contains("The user has closed query-pass"), "{text}");
     within(move || process.finish()).await;
     assert_eq!(program.starts(), Vec::<Vec<String>>::new());
 }

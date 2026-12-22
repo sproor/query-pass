@@ -43,7 +43,11 @@ enum Failure {
 #[derive(Debug, Clone)]
 pub struct Storage {
     connection: Arc<Mutex<Connection>>,
+    /// The size of the file above which the oldest entries of the activity log are deleted.
+    size_limit: i64,
 }
+
+const SIZE_LIMIT: i64 = 500 * 1024 * 1024;
 
 /// `$XDG_DATA_HOME/query-pass`, or the usual place in the home directory.
 pub fn data_dir() -> Result<PathBuf, OpenError> {
@@ -82,9 +86,12 @@ impl Storage {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        // Deleted answers can hold personal data, so they are overwritten.
+        connection.pragma_update(None, "secure_delete", true)?;
         migrations::migrate(&mut connection)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            size_limit: SIZE_LIMIT,
         })
     }
 

@@ -14,7 +14,7 @@ use std::{
 
 use query_pass_ipc::{
     Call, Lines, MAX_REPLY, MAX_REQUEST, ReplyBody, Request, RequestBody, WireError, encode,
-    read_reply, socket_path,
+    quit_mark, read_reply, socket_path,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -39,11 +39,18 @@ const JOURNAL: &str = "/run/systemd/journal/stdout";
 pub enum AppError {
     #[error("{0}")]
     Refused(WireError),
+    #[error("query-pass sent an answer that cannot be read. Ask for fewer rows or columns.")]
+    BrokenAnswer,
     #[error(
         "The connection to query-pass was lost before the answer. The user may have closed the \
          app. Ask the user before you try again."
     )]
     Lost,
+    #[error(
+        "The user has closed query-pass, so agents may not start it. Ask the user to open it if \
+         you still need it."
+    )]
+    ClosedByUser,
     #[error(
         "query-pass is not running, and its program is not in the directory of query-pass-mcp. \
          Ask the user to open query-pass."
@@ -142,6 +149,9 @@ impl App {
 
     async fn start(&self) -> Result<UnixStream, AppError> {
         let is_set = |name| env::var_os(name).is_some_and(|value| !value.is_empty());
+        if quit_mark(&self.socket).exists() {
+            return Err(AppError::ClosedByUser);
+        }
         if !self.program.is_file() {
             return Err(AppError::NoProgram);
         }
@@ -206,8 +216,9 @@ impl Link {
         let (reader, writer) = stream.into_split();
         let (lines, queue) = mpsc::unbounded_channel();
         let waiting = Waiting::default();
-        tokio::spawn(write(writer, queue));
-        tokio::spawn(read(reader, waiting.clone()));
+        let (reading, end) = oneshot::channel();
+        tokio::spawn(write(writer, queue, end));
+        tokio::spawn(read(reader, waiting.clone(), reading));
         Self {
             lines,
             waiting,
@@ -216,8 +227,19 @@ impl Link {
     }
 }
 
-async fn write(mut writer: OwnedWriteHalf, mut queue: mpsc::UnboundedReceiver<Vec<u8>>) {
-    while let Some(line) = queue.recv().await {
+/// Ends with the reader. Without that the app would keep the questions of this agent open, and
+/// an approval would run a query that nobody waits for.
+async fn write(
+    mut writer: OwnedWriteHalf,
+    mut queue: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut end: oneshot::Receiver<()>,
+) {
+    loop {
+        let line = tokio::select! {
+            line = queue.recv() => line,
+            _ = &mut end => break,
+        };
+        let Some(line) = line else { break };
         // The reader notices the end as well and tells everybody who waits.
         if writer.write_all(&line).await.is_err() {
             break;
@@ -225,43 +247,58 @@ async fn write(mut writer: OwnedWriteHalf, mut queue: mpsc::UnboundedReceiver<Ve
     }
 }
 
-async fn read(mut reader: OwnedReadHalf, waiting: Waiting) {
+/// Dropping `_reading` at the end closes the other direction.
+async fn read(mut reader: OwnedReadHalf, waiting: Waiting, _reading: oneshot::Sender<()>) {
     let mut lines = Lines::new(MAX_REPLY);
     let mut buffer = vec![0; 64 * 1024];
-    let mut reason = None;
+    let mut end = End::Lost;
     'open: while let Ok(count) = reader.read(&mut buffer).await {
         if count == 0 {
             break;
         }
         for line in lines.push(&buffer[..count]) {
-            let reply = line.map_err(|_| WireError::TooLong);
-            let reply = reply.and_then(|line| read_reply(&line).map_err(|broken| broken.reason));
-            match reply {
+            // Nobody can tell whose answer a broken line was, so nobody may wait any longer.
+            let Ok(line) = line else {
+                end = End::Broken;
+                break 'open;
+            };
+            match read_reply(&line) {
                 Ok(reply) => match (reply.id, reply.body) {
                     (Some(id), body) => waiting.answer(id, body),
                     (None, ReplyBody::Error(error)) => {
-                        reason = Some(error);
+                        end = End::Refused(error);
                         break 'open;
                     }
                     (None, ReplyBody::Answer { .. }) => {}
                 },
-                // Nobody can tell whose answer it was, so nobody may wait for it any longer.
-                Err(error) => {
-                    reason = Some(error);
+                Err(broken) => {
+                    end = match broken.reason {
+                        WireError::Version => End::Refused(broken.reason),
+                        _ => End::Broken,
+                    };
                     break 'open;
                 }
             }
         }
     }
-    tracing::warn!(?reason, "the connection to query-pass has ended");
-    waiting.close(reason);
+    tracing::warn!(?end, "the connection to query-pass has ended");
+    waiting.close(end);
+}
+
+/// Why a connection has ended.
+#[derive(Debug, Clone, Copy, Default)]
+enum End {
+    #[default]
+    Lost,
+    Refused(WireError),
+    Broken,
 }
 
 #[derive(Default)]
 struct Requests {
     answers: HashMap<u64, oneshot::Sender<ReplyBody>>,
-    is_closed: bool,
-    reason: Option<WireError>,
+    /// `None` while the connection is open.
+    end: Option<End>,
 }
 
 /// The requests that have no answer yet.
@@ -274,14 +311,14 @@ impl Waiting {
     }
 
     fn is_open(&self) -> bool {
-        !self.lock().is_closed
+        self.lock().end.is_none()
     }
 
     fn expect(&self, id: u64) -> Result<oneshot::Receiver<ReplyBody>, AppError> {
         let (answer, answered) = oneshot::channel();
         {
             let mut requests = self.lock();
-            if !requests.is_closed {
+            if requests.end.is_none() {
                 requests.answers.insert(id, answer);
                 return Ok(answered);
             }
@@ -296,17 +333,19 @@ impl Waiting {
         }
     }
 
-    fn close(&self, reason: Option<WireError>) {
+    fn close(&self, end: End) {
         let mut requests = self.lock();
-        requests.is_closed = true;
-        requests.reason = reason;
+        requests.end = Some(end);
         requests.answers.clear();
     }
 
     /// Why the connection has ended.
     fn end(&self) -> AppError {
-        let reason = self.lock().reason;
-        reason.map_or(AppError::Lost, AppError::Refused)
+        match self.lock().end.unwrap_or_default() {
+            End::Lost => AppError::Lost,
+            End::Refused(error) => AppError::Refused(error),
+            End::Broken => AppError::BrokenAnswer,
+        }
     }
 }
 

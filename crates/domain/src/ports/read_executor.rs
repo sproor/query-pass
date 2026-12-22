@@ -1,4 +1,5 @@
 use crate::{
+    activity::AgentId,
     profile::Secret,
     result::{ResultColumn, Row},
     statement::ClearedRead,
@@ -10,8 +11,10 @@ use super::ConnectError;
 /// unapproved statement can get to a server through it.
 pub trait ReadExecutor {
     /// Answers within 30 seconds, whatever the server does. Dropping the future stops the read.
+    /// `agent` counts for the number of reads that one agent may have at the same time.
     fn read(
         &self,
+        agent: AgentId,
         read: &ClearedRead,
         password: &Secret,
     ) -> impl Future<Output = Result<ReadRows, ReadError>> + Send;
@@ -38,6 +41,8 @@ pub enum ReadError {
     Changed,
     #[error("MySQL error {code}: {message}")]
     Server { code: u16, message: String },
+    #[error("the result has more than 4096 columns")]
+    TooManyColumns,
     #[error("the query was stopped, because it took too long")]
     TooSlow {
         /// The server did not react, so its connection was cut.

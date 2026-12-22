@@ -31,7 +31,7 @@ aggregates and windows are on it, REPEAT, SPACE, SLEEP and USER are not
 - mysql, sys, information_schema and performance_schema: use list_tables and describe_table
 A refusal names the reason. Change the statement only if the reason was its form.
 
-Limits: 500 rows, 1 MiB, 30 seconds. Use WHERE, LIMIT and aggregates.
+Limits: 32 KB of SQL, 500 rows, 1 MiB, 30 seconds, 2 queries at the same time. Use WHERE, LIMIT and aggregates.
 
 The answer is JSON. `data` holds `columns` and `rows`, all values as text. Values in \
 `masked_columns` are hidden or shortened to protect people; do not try to get them another way. \

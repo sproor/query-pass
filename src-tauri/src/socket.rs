@@ -28,7 +28,7 @@ use query_pass_ipc::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
-    sync::{Mutex, Semaphore, watch},
+    sync::{Mutex, Notify, Semaphore, watch},
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -160,7 +160,7 @@ impl<A: Answers> Connection<A> {
             return;
         };
         let (mut reader, writer) = stream.into_split();
-        let writer = Writer(Arc::new(Mutex::new(Some(writer))));
+        let writer = Writer::new(writer);
         let mut lines = Lines::new(MAX_REQUEST);
         let mut buffer = vec![0; 16 * 1024];
 
@@ -168,6 +168,7 @@ impl<A: Answers> Connection<A> {
             let count = tokio::select! {
                 count = reader.read(&mut buffer) => count,
                 Some(_) = self.tasks.join_next() => continue,
+                () = writer.is_lost() => break,
             };
             let bytes = match count {
                 Ok(count) if count > 0 => &buffer[..count],
@@ -253,11 +254,26 @@ impl<A: Answers> Connection<A> {
     }
 }
 
-/// `None` once a part of a line may have been lost.
 #[derive(Clone)]
-struct Writer(Arc<Mutex<Option<OwnedWriteHalf>>>);
+struct Writer {
+    /// `None` once a part of a line may have been lost.
+    half: Arc<Mutex<Option<OwnedWriteHalf>>>,
+    lost: Arc<Notify>,
+}
 
 impl Writer {
+    fn new(half: OwnedWriteHalf) -> Self {
+        Self {
+            half: Arc::new(Mutex::new(Some(half))),
+            lost: Arc::default(),
+        }
+    }
+
+    /// Ends when an answer could not be sent. Nobody reads the others either.
+    async fn is_lost(&self) {
+        self.lost.notified().await;
+    }
+
     async fn send(&self, reply: &Reply) -> bool {
         self.send_and_release(reply, ()).await
     }
@@ -268,7 +284,7 @@ impl Writer {
         let Ok(line) = encode(reply) else {
             return false;
         };
-        let mut writer = self.0.lock().await;
+        let mut writer = self.half.lock().await;
         drop(place);
         let Some(open) = writer.as_mut() else {
             return false;
@@ -279,6 +295,7 @@ impl Writer {
         );
         if !is_sent {
             *writer = None;
+            self.lost.notify_one();
         }
         is_sent
     }

@@ -484,3 +484,57 @@ async fn a_file_of_the_first_version_is_brought_up_to_date() {
     let entry = asked(1, Environment::Local, "SELECT 1");
     assert!(storage.open_entry(&entry).await.is_ok());
 }
+
+#[tokio::test]
+async fn the_activity_log_stops_growing() {
+    let (dir, mut storage) = storage();
+    storage.size_limit = 2 * 1024 * 1024;
+    let mut ids = Vec::new();
+    let waiting = storage
+        .open_entry(&asked(0, Environment::Local, "SELECT 0"))
+        .await
+        .unwrap();
+    for at in 1..=100 {
+        let id = storage
+            .open_entry(&asked(at, Environment::Local, "SELECT 1"))
+            .await
+            .unwrap();
+        let answer = "x".repeat(100_000);
+        let done = ended(AgentOutcome::Answered);
+        storage.complete_entry(id, &done, &answer).await.unwrap();
+        ids.push(id);
+    }
+
+    let filter = ActivityFilter::default();
+    let left = storage.entries(filter, None, 1000).await.unwrap();
+    let left: Vec<_> = left.into_iter().map(|entry| entry.id).collect();
+    assert!((2..40).contains(&left.len()), "{}", left.len());
+    // The oldest are gone, and the one without an answer is there.
+    assert_eq!(left[0], ids[99]);
+    assert_eq!(left.last(), Some(&waiting));
+    let size = std::fs::metadata(dir.path().join("query-pass/query-pass.db")).unwrap();
+    assert!(size.len() < 5 * 1024 * 1024, "{}", size.len());
+}
+
+#[tokio::test]
+async fn deleted_answers_are_not_in_the_file_any_more() {
+    let (dir, storage) = storage();
+    let id = storage
+        .open_entry(&asked(1, Environment::Local, "SELECT 1"))
+        .await
+        .unwrap();
+    let answer = "real-value-of-a-person ".repeat(500);
+    let done = ended(AgentOutcome::Answered);
+    storage.complete_entry(id, &done, &answer).await.unwrap();
+
+    assert_eq!(storage.delete_entries_before(2).await.unwrap(), 1);
+    drop(storage);
+
+    // Closing the last connection moves everything into the one file.
+    let folder = std::fs::read_dir(dir.path().join("query-pass")).unwrap();
+    for file in folder.flatten() {
+        let bytes = std::fs::read(file.path()).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("real-value-of-a-person"), "{file:?}");
+    }
+}

@@ -58,7 +58,9 @@ struct ColumnShape {
 
 impl TableShape {
     pub fn new(database: &str, name: &str, columns: &[Column], view: Option<&View>) -> Self {
-        let columns = columns.iter().map(|column| ColumnShape {
+        // Nothing is known about the others, and nothing of them comes out.
+        let readable = columns.iter().filter(|column| column.is_readable());
+        let columns = readable.map(|column| ColumnShape {
             name: column.name.clone(),
             data_type: column.data_type.clone(),
             invisible: column.invisible,

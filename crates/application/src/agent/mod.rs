@@ -39,6 +39,11 @@ use reply::Reply;
 
 /// From the approval to the answer, whatever a server or the keyring does.
 const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+/// Written as JSON once more on its way to the agent, it stays below what the MCP server reads.
+/// The log has to hold the same text that the agent gets.
+const MAX_ANSWER: usize = 7 * 1024 * 1024;
+/// What the log keeps of a question that is too long to be answered.
+const KEPT_OF_TOO_LONG: usize = 1000;
 /// An unknown table can be a new one, but an agent must not keep the servers busy with guesses.
 const RECHECK_PAUSE: Duration = Duration::from_secs(5 * 60);
 const RECHECK_LIMIT: Duration = Duration::from_secs(20);
@@ -74,6 +79,31 @@ pub struct AgentQueries<S, K, R, T, E, A, C> {
 impl<S, K, R, T, E, A, C> fmt::Debug for AgentQueries<S, K, R, T, E, A, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AgentQueries").finish_non_exhaustive()
+    }
+}
+
+/// How far a query has got. It outlives a query that the agent gives up.
+#[derive(Default)]
+struct Reached(Mutex<Option<String>>);
+
+impl Reached {
+    /// From now on the query can be on the server of this connection.
+    fn server(&self, connection: &str) {
+        let mut reached = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *reached = Some(connection.to_owned());
+    }
+
+    /// Without this the log would look as if nothing had ever run.
+    fn add_to(self, reply: Reply, environment: Environment) -> Reply {
+        let reached = self.0.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let Some(connection) = reached else {
+            return reply;
+        };
+        let note = match environment {
+            Environment::Prod => "you had approved it, and it was running when the agent gave up",
+            Environment::Local => "it was running when the agent gave up",
+        };
+        reply.on(&connection).with_note(note)
     }
 }
 
@@ -132,11 +162,15 @@ where
         let _running = Running(&self.running);
         let started = Instant::now();
         let since = self.clock.now().duration_since(UNIX_EPOCH);
+        let too_long = beginning_of_too_long(&request.question);
         let entry = NewEntry {
             at: millis(since.unwrap_or_default()),
             agent: request.agent.chars().take(MAX_AGENT_NAME).collect(),
             environment: request.environment,
-            question: request.question.clone(),
+            question: match &too_long {
+                Some(beginning) => beginning.clone(),
+                None => request.question.clone(),
+            },
         };
         let store = &self.connections.store;
         let id = match store.open_entry(&entry).await {
@@ -145,10 +179,20 @@ where
         };
         tracing::info!(entry = id.0, environment = ?entry.environment, "request of an agent");
 
+        let reached = Reached::default();
+        let answered = async {
+            if too_long.is_some() {
+                let text = "Not allowed: the statement or name is too long. A statement may have \
+                            32 KB.";
+                return Reply::refused(AgentOutcome::Refused, text);
+            }
+            self.reply(request.id, &entry, id, &reached).await
+        };
         // Asked first: nothing may start for an agent that has already given up.
-        let reply = match race(cancelled, self.reply(request.id, &entry, id)).await {
+        let reply = match race(cancelled, answered).await {
             First::Left(()) => {
-                Reply::refused(AgentOutcome::Cancelled, "The request was cancelled.")
+                let reply = Reply::refused(AgentOutcome::Cancelled, "The request was cancelled.");
+                reached.add_to(reply, entry.environment)
             }
             First::Right(reply) => reply,
         };
@@ -170,11 +214,17 @@ where
         }
     }
 
-    async fn reply(&self, agent: AgentId, entry: &NewEntry, id: EntryId) -> Reply {
+    async fn reply(
+        &self,
+        agent: AgentId,
+        entry: &NewEntry,
+        id: EntryId,
+        reached: &Reached,
+    ) -> Reply {
         let environment = entry.environment;
         match &entry.question {
             Question::Query { sql } => {
-                let reply = self.query(agent, entry, id, sql).await;
+                let reply = self.query(agent, entry, id, sql, reached).await;
                 reply.unwrap_or_else(|refusal| refusal)
             }
             Question::ListTables { database } => {
@@ -209,6 +259,7 @@ where
         entry: &NewEntry,
         id: EntryId,
         sql: &str,
+        reached: &Reached,
     ) -> Result<Reply, Reply> {
         let statement = ReadStatement::parse(sql).map_err(|error| {
             Reply::refused(AgentOutcome::Refused, format!("Not allowed: {error}."))
@@ -218,7 +269,9 @@ where
         let cleared = self.clear(agent, entry, id, &statement, &plan).await;
         let (cleared, was_unmasked) = cleared.map_err(|reply| reply.on(&name))?;
 
-        let read = self.run(&cleared).await.map_err(|reply| reply.on(&name))?;
+        reached.server(&name);
+        let read = self.run(agent, &cleared).await;
+        let read = read.map_err(|reply| reply.on(&name))?;
         let rules = self.rules().await.map_err(|reply| reply.on(&name))?;
         // Real values go out only if masking was off when the question was asked and still is.
         let is_unmasked = was_unmasked && self.masking.off_for(self.clock.now()).is_some();
@@ -236,6 +289,10 @@ where
         let text = reply::table(read, masking, cleared.database()).map_err(|_| {
             Reply::refused(AgentOutcome::Failed, "The answer could not be written.").on(&name)
         })?;
+        if text.len() > MAX_ANSWER {
+            let text = "The answer is too long. Ask for fewer rows or columns.";
+            return Err(Reply::refused(AgentOutcome::Failed, text).on(&name));
+        }
         let mut reply = Reply::answered(text, Some(rows)).on(&name);
         reply.is_unmasked = is_unmasked;
         Ok(reply)
@@ -423,11 +480,11 @@ where
         refusals.push((self.clock.now(), sql.trim().to_owned()));
     }
 
-    async fn run(&self, cleared: &ClearedRead) -> Result<ReadRows, Reply> {
+    async fn run(&self, agent: AgentId, cleared: &ClearedRead) -> Result<ReadRows, Reply> {
         let id = cleared.connection().id();
         let working = async {
             let password = self.password(id).await?;
-            let read = self.executor.read(cleared, &password).await;
+            let read = self.executor.read(agent, cleared, &password).await;
             read.map_err(not_read)
         };
         match race(working, self.clock.sleep(ANSWER_LIMIT)).await {
@@ -441,6 +498,38 @@ where
     async fn rules(&self) -> Result<Rules, Reply> {
         let rules = self.connections.store.masking_rules().await;
         rules.map_err(|error| storage_failed(&error))
+    }
+}
+
+/// The beginning of a question that is too long, with its length. `None` for all others.
+fn beginning_of_too_long(question: &Question) -> Option<Question> {
+    let cut = |text: &String| {
+        let start: String = text.chars().take(KEPT_OF_TOO_LONG).collect();
+        if start.len() == text.len() {
+            return start;
+        }
+        format!("{start}… ({} bytes in all)", text.len())
+    };
+    // Names of MySQL have 64 characters.
+    let is_name_too_long = |name: &String| name.len() > KEPT_OF_TOO_LONG;
+    match question {
+        Question::Query { sql } => {
+            (sql.len() > ReadStatement::MAX_TEXT).then(|| Question::Query { sql: cut(sql) })
+        }
+        Question::ListTables { database } => {
+            let is_too_long = database.as_ref().is_some_and(is_name_too_long);
+            is_too_long.then(|| Question::ListTables {
+                database: database.as_ref().map(cut),
+            })
+        }
+        Question::DescribeTable { database, table } => {
+            let is_too_long =
+                is_name_too_long(table) || database.as_ref().is_some_and(is_name_too_long);
+            is_too_long.then(|| Question::DescribeTable {
+                database: database.as_ref().map(cut),
+                table: cut(table),
+            })
+        }
     }
 }
 
@@ -528,7 +617,13 @@ fn not_read(error: ReadError) -> Reply {
         ReadError::Changed => changed(),
         ReadError::Server { code, message } => failed(error_text(code, &message)),
         ReadError::Busy => failed(
-            "Too many queries of agents are running already. Try again in a minute.".to_owned(),
+            "Too many queries of agents are running already: at most 2 of one agent and 4 of all. \
+             Try again when one of them has ended."
+                .to_owned(),
+        ),
+        ReadError::TooManyColumns => failed(
+            "The result has more than 4096 columns. Name only the columns that you need."
+                .to_owned(),
         ),
         ReadError::Lost => failed("The connection to the server was lost.".to_owned()),
         ReadError::TooSlow { may_still_run } => {

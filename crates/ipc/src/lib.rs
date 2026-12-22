@@ -9,7 +9,7 @@ mod path;
 
 pub use codec::{Broken, Lines, TooLong, encode, read_reply, read_request};
 pub use message::{Call, Environment, Reply, ReplyBody, Request, RequestBody, WireError};
-pub use path::{NoRuntimeDir, socket_path};
+pub use path::{NoRuntimeDir, quit_mark, socket_path};
 
 /// Both programs come in one package, so they have the same version. After an update the old one
 /// can still run, with the old rules.

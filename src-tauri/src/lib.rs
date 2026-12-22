@@ -33,6 +33,11 @@ pub fn run() -> ExitCode {
         "query-pass started"
     );
 
+    if !lifecycle::may_start(is_background) {
+        tracing::info!("the user has closed the app, so an agent cannot start it");
+        return ExitCode::FAILURE;
+    }
+
     match start(is_background) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(error) => {

@@ -1,14 +1,19 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use mysql_async::{Error, QueryResult, prelude::Queryable};
 use query_pass_domain::{
+    activity::AgentId,
     ports::{ReadError, ReadExecutor, ReadRows, Standing, Tunnels},
-    profile::{Connection, Secret},
+    profile::{Connection, Environment, Secret},
     result::{Row, Value},
     statement::{ClearedRead, Shape},
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, oneshot},
+    sync::{AcquireError, OwnedSemaphorePermit, Semaphore, oneshot},
     time::{Instant, sleep, sleep_until, timeout_at},
 };
 
@@ -16,9 +21,15 @@ use super::{MySql, Session, cancel::Target, rights::compare, session::execute, v
 
 const MAX_ROWS: usize = 500;
 const MAX_BYTES: usize = 1024 * 1024;
+/// What every value costs besides its text. Without it millions of empty values would fit.
+const CELL_COST: usize = 16;
+const MAX_COLUMNS: usize = 4096;
 /// Queries of agents that may be on servers at the same time. One that does not stop keeps its
 /// place, so stuck queries cannot pile up.
 const MAX_AT_ONCE: usize = 4;
+/// The rest is kept for reads that the user has just approved.
+const MAX_LOCAL: usize = 3;
+const MAX_PER_AGENT: usize = 2;
 const INTERRUPTED: u16 = 1317;
 const TIME_LIMIT_REACHED: u16 = 3024;
 
@@ -47,22 +58,60 @@ const STUCK_CHECK: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone)]
 pub struct AgentReads<T> {
     mysql: MySql<T>,
-    places: Arc<Semaphore>,
+    places: Places,
     limits: Limits,
+}
+
+/// Who may have how many reads on servers at the same time.
+#[derive(Debug, Clone)]
+struct Places {
+    all: Arc<Semaphore>,
+    local: Arc<Semaphore>,
+    agents: Arc<Mutex<HashMap<AgentId, Arc<Semaphore>>>>,
+}
+
+type Place = Vec<OwnedSemaphorePermit>;
+
+impl Places {
+    fn new() -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(MAX_AT_ONCE)),
+            local: Arc::new(Semaphore::new(MAX_LOCAL)),
+            agents: Arc::default(),
+        }
+    }
+
+    fn of_agent(&self, agent: AgentId) -> Arc<Semaphore> {
+        let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+        // A place that is taken holds on to it.
+        agents.retain(|_, places| Arc::strong_count(places) > 1);
+        let new = || Arc::new(Semaphore::new(MAX_PER_AGENT));
+        Arc::clone(agents.entry(agent).or_insert_with(new))
+    }
+
+    /// Always in the same order, so two reads cannot wait for each other.
+    async fn take(&self, agent: AgentId, is_local: bool) -> Result<Place, AcquireError> {
+        let mut place = vec![self.of_agent(agent).acquire_owned().await?];
+        if is_local {
+            place.push(Arc::clone(&self.local).acquire_owned().await?);
+        }
+        place.push(Arc::clone(&self.all).acquire_owned().await?);
+        Ok(place)
+    }
 }
 
 impl<T> AgentReads<T> {
     pub fn new(mysql: MySql<T>) -> Self {
         Self {
             mysql,
-            places: Arc::new(Semaphore::new(MAX_AT_ONCE)),
+            places: Places::new(),
             limits: LIMITS,
         }
     }
 
     /// Whether a query of an agent is on a server.
     pub fn is_busy(&self) -> bool {
-        self.places.available_permits() < MAX_AT_ONCE
+        self.places.all.available_permits() < MAX_AT_ONCE
     }
 }
 
@@ -78,23 +127,29 @@ struct Order {
 }
 
 impl<T: Tunnels + Clone + Send + Sync + 'static> ReadExecutor for AgentReads<T> {
-    async fn read(&self, read: &ClearedRead, password: &Secret) -> Result<ReadRows, ReadError> {
-        self.run(Order {
+    async fn read(
+        &self,
+        agent: AgentId,
+        read: &ClearedRead,
+        password: &Secret,
+    ) -> Result<ReadRows, ReadError> {
+        let order = Order {
             connection: read.connection().clone(),
             password: password.clone(),
             database: read.database().map(str::to_owned),
             sql: read.sql().to_owned(),
             shape: read.shape().clone(),
-        })
-        .await
+        };
+        self.run(agent, order).await
     }
 }
 
 impl<T: Tunnels + Clone + Send + Sync + 'static> AgentReads<T> {
-    async fn run(&self, order: Order) -> Result<ReadRows, ReadError> {
+    async fn run(&self, agent: AgentId, order: Order) -> Result<ReadRows, ReadError> {
         let started = Instant::now();
-        let places = Arc::clone(&self.places).acquire_owned();
-        let place = timeout_at(started + self.limits.place, places).await;
+        let is_local = order.connection.environment() == Environment::Local;
+        let place = self.places.take(agent, is_local);
+        let place = timeout_at(started + self.limits.place, place).await;
         let Ok(Ok(place)) = place else {
             tracing::warn!("too many queries of agents at once");
             return Err(ReadError::Busy);
@@ -133,7 +188,7 @@ enum End {
 }
 
 impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
-    async fn run(self, mut answer: Answer, place: OwnedSemaphorePermit) {
+    async fn run(self, mut answer: Answer, place: Place) {
         let stop_at = self.started + self.limits.stop;
         let opened = tokio::select! {
             opened = timeout_at(stop_at, self.open()) => opened,
@@ -214,14 +269,18 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
         let mut reading = Box::pin(async {
             // Prepared, so the server refuses a second statement.
             let mut result = session.conn.exec_iter(sql, ()).await?;
-            let columns = result.columns_ref().iter().map(values::column).collect();
+            let columns: Vec<_> = result.columns_ref().iter().map(values::column).collect();
+            if columns.len() > MAX_COLUMNS {
+                // Nothing of it is read. The caller stops the server.
+                return Ok((None, result));
+            }
             let (rows, truncated) = first_rows(&mut result).await?;
             let read = ReadRows {
                 columns,
                 rows,
                 truncated,
             };
-            Ok::<_, Error>((read, result))
+            Ok::<_, Error>((Some(read), result))
         });
         let ended = tokio::select! {
             ended = &mut reading => Some(ended),
@@ -242,7 +301,14 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
             };
         };
         match ended {
-            Ok((read, result)) if read.truncated => {
+            Ok((None, result)) => {
+                let ended = self.stop(target, result.drop_result(), cut_at).await;
+                match ended {
+                    Some(_) => End::Clean(Err(ReadError::TooManyColumns)),
+                    None => End::Stuck(Err(ReadError::TooManyColumns)),
+                }
+            }
+            Ok((Some(read), result)) if read.truncated => {
                 // Otherwise the driver downloads the whole rest.
                 let ended = self.stop(target, result.drop_result(), cut_at).await;
                 match ended {
@@ -250,7 +316,7 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
                     None => End::Stuck(Ok(read)),
                 }
             }
-            Ok((read, _)) => End::Clean(Ok(read)),
+            Ok((Some(read), _)) => End::Clean(Ok(read)),
             Err(Error::Server(error))
                 if [INTERRUPTED, TIME_LIMIT_REACHED].contains(&error.code) =>
             {
@@ -368,7 +434,7 @@ fn length(value: &Value) -> usize {
 }
 
 fn size(row: &Row) -> usize {
-    row.iter().map(length).sum()
+    row.iter().map(|value| CELL_COST + length(value)).sum()
 }
 
 #[cfg(test)]

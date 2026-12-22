@@ -70,7 +70,12 @@ struct Server<'a> {
 }
 
 impl ReadExecutor for &Server<'_> {
-    async fn read(&self, read: &ClearedRead, _password: &Secret) -> Result<ReadRows, ReadError> {
+    async fn read(
+        &self,
+        _agent: AgentId,
+        read: &ClearedRead,
+        _password: &Secret,
+    ) -> Result<ReadRows, ReadError> {
         self.memory.get().steps.push("read");
         self.received.lock().unwrap().push((
             read.sql().to_owned(),
@@ -1000,4 +1005,112 @@ async fn another_server_needs_the_user_or_a_new_check() {
     let answer = world.query(Prod, SQL).await;
     assert!(!answer.is_refusal, "{}", answer.text);
     assert_eq!(memory.get().catalogs["main"].server.uuid, "two");
+}
+
+#[tokio::test]
+async fn an_answer_that_would_not_arrive_is_a_refusal_in_the_log_too() {
+    let memory = memory();
+    let world = world(&memory);
+    let row = vec![text("1"), text(&"\u{1}".repeat(3000))];
+    *world.server.answer.lock().unwrap() = Some(Ok(ReadRows {
+        rows: vec![row; 450],
+        ..one_user()
+    }));
+    let sql = "SELECT id, value FROM app_db.settings, users";
+
+    let answer = world.query(Local, sql).await;
+
+    assert!(answer.is_refusal, "{}", answer.text.len());
+    let (completion, kept) = world.entry();
+    assert_eq!(completion.outcome, AgentOutcome::Failed);
+    assert_eq!(kept, answer.text);
+}
+
+#[tokio::test]
+async fn a_text_that_is_too_long_is_not_kept_as_a_whole() {
+    let memory = memory();
+    let world = world(&memory);
+    let sql = format!("SELECT '{}'", "é".repeat(20_000));
+    assert!(world.query(Local, &sql).await.text.contains("too long"));
+    let name = "x".repeat(5000);
+    let question = Question::DescribeTable {
+        database: None,
+        table: name,
+    };
+    assert!(world.ask(Local, question).await.is_refusal);
+    let longest = format!("SELECT '{}'", "a".repeat(32 * 1024 - 9));
+    assert!(!world.query(Local, &longest).await.is_refusal);
+
+    let activity = &memory.get().activity;
+    let kept: Vec<_> = activity.iter().map(|(entry, _)| &entry.question).collect();
+    let Question::Query { sql: kept_sql } = kept[0] else {
+        panic!("another question");
+    };
+    let start: String = sql.chars().take(1000).collect();
+    assert_eq!(*kept_sql, format!("{start}… (40009 bytes in all)"));
+    assert!(matches!(kept[1], Question::DescribeTable { table, .. } if table.len() < 1100));
+    assert_eq!(*kept[2], Question::Query { sql: longest });
+}
+
+#[tokio::test]
+async fn the_log_tells_that_a_cancelled_query_was_running() {
+    let memory = memory();
+    let world = world(&memory);
+    *world.server.answer.lock().unwrap() = None;
+    let request = AgentRequest {
+        agent: "sample agent".to_owned(),
+        id: AgentId(1),
+        environment: Prod,
+        question: Question::Query {
+            sql: SQL.to_owned(),
+        },
+    };
+    let gives_up = async {
+        while world.server.received.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    };
+
+    world.queries().handle(request, gives_up).await;
+
+    let (completion, _) = world.entry();
+    assert_eq!(completion.outcome, AgentOutcome::Cancelled);
+    assert_eq!(completion.connection.as_deref(), Some("Connection main"));
+    assert!(completion.note.unwrap().contains("you had approved it"));
+}
+
+#[tokio::test]
+async fn what_the_login_cannot_read_does_not_exist_for_agents() {
+    let memory = memory();
+    {
+        let mut outside = memory.get();
+        let mut structure = catalog();
+        // `other_db.settings` can only be written, and one column of `users` too.
+        for column in &mut structure.databases[1].tables[0].columns {
+            column.rights = [query_pass_domain::statement::Right::Insert].into();
+        }
+        let secret = column(
+            "secret_level",
+            &[query_pass_domain::statement::Right::Insert],
+        );
+        structure.databases[0].tables[0].columns.push(secret);
+        outside
+            .catalogs
+            .insert("local".to_owned(), structure.clone());
+        outside.server = Some(structure);
+    }
+    let world = world(&memory);
+
+    let refused = world.query(Local, "SELECT * FROM other_db.settings").await;
+    let unknown = world.query(Local, "SELECT * FROM other_db.nothing").await;
+    assert_eq!(refused.text.replace("settings", "nothing"), unknown.text);
+    // Only one readable table has this name.
+    let answer = world.query(Local, "SELECT * FROM settings").await;
+    assert!(!answer.is_refusal, "{}", answer.text);
+    let question = Question::DescribeTable {
+        database: Some("app_db".to_owned()),
+        table: "users".to_owned(),
+    };
+    let described = world.ask(Local, question).await;
+    assert!(!described.is_refusal && !described.text.contains("secret_level"));
 }

@@ -10,7 +10,9 @@ use super::{Failure, Storage};
 impl ActivityLog for Storage {
     async fn open_entry(&self, entry: &NewEntry) -> Result<EntryId, StoreError> {
         let entry = entry.clone();
+        let size_limit = self.size_limit;
         self.run("open an entry in the activity log", move |database| {
+            make_room(database, size_limit)?;
             database.execute(
                 "INSERT INTO activity (at, agent, environment, question) VALUES (?1, ?2, ?3, ?4)",
                 params![
@@ -103,6 +105,31 @@ impl ActivityLog for Storage {
             Ok(database.execute("DELETE FROM activity WHERE at < ?1", [at])?)
         })
         .await
+    }
+}
+
+/// Deletes the oldest entries while the file is too large. Their place is used again, so it stops
+/// growing there. An entry without an answer stays, because its agent still waits.
+fn make_room(database: &rusqlite::Connection, size_limit: i64) -> Result<(), Failure> {
+    let number = |name| database.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+    let page_size = number("page_size")?;
+    loop {
+        let used = (number("page_count")? - number("freelist_count")?) * page_size;
+        if used <= size_limit {
+            return Ok(());
+        }
+        let deleted = database.execute(
+            "DELETE FROM activity WHERE id IN (
+                 SELECT id FROM activity WHERE outcome IS NOT NULL ORDER BY id LIMIT 20)",
+            [],
+        )?;
+        if deleted == 0 {
+            return Ok(());
+        }
+        tracing::warn!(
+            deleted,
+            "the activity log is too large, its oldest entries are gone"
+        );
     }
 }
 
