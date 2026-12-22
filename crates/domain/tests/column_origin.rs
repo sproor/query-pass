@@ -93,6 +93,7 @@ fn short(column: &ColumnRef) -> String {
         database,
         table,
         column,
+        holds: _,
     } = column;
     match database.as_str() {
         "app_db" => format!("{table}.{column}"),

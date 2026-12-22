@@ -19,7 +19,7 @@ fn order(server: &Server, sql: &str) -> Order {
     let settings = ConnectionSettings {
         id: ProfileId("main".to_owned()),
         name: "Main".to_owned(),
-        environment: Environment::Prod,
+        environment: query_pass_domain::profile::Environment::Prod,
         host: server.host().to_owned(),
         port: server.port(),
         user: fixtures::DIRECT.user.to_owned(),
@@ -27,12 +27,16 @@ fn order(server: &Server, sql: &str) -> Order {
         tls: Tls::Off,
         available_to_agents: true,
     };
+    let uuid = server.run_as_root("SELECT @@server_uuid").unwrap();
     Order {
         connection: Connection::new(settings).unwrap(),
         password: Secret::new(fixtures::DIRECT.password.to_owned()),
         database: Some("app_db".to_owned()),
         sql: sql.to_owned(),
-        server_uuid: None,
+        shape: Shape {
+            server_uuid: uuid.trim().to_owned(),
+            tables: Vec::new(),
+        },
     }
 }
 

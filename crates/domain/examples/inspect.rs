@@ -83,6 +83,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             database: String::new(),
             table: String::new(),
             column: String::new(),
+            ..ResultColumn::default()
         })
         .collect();
     let masking = decide(&analysis, &columns, &rules, read.statement().is_explain());

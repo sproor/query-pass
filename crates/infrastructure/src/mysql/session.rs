@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use mysql_async::{Conn, DriverError, Error, IoError, OptsBuilder, prelude::Queryable};
+use mysql_async::{Conn, DriverError, Error, IoError, OptsBuilder, Value, prelude::Queryable};
 use query_pass_domain::{
     ports::{Address, ConnectError, Tunnels},
     profile::{Connection, Environment, Secret},
@@ -137,6 +137,21 @@ where
     R: mysql_async::prelude::FromRow + Send + 'static,
 {
     let rows = conn.query(sql).await;
+    rows.map_err(|error| connect_error(&error))
+}
+
+pub(super) async fn query_with<R>(
+    conn: &mut Conn,
+    sql: &str,
+    values: Vec<Value>,
+) -> Result<Vec<R>, ConnectError>
+where
+    R: mysql_async::prelude::FromRow + Send + 'static,
+{
+    if values.is_empty() {
+        return query(conn, sql).await;
+    }
+    let rows = conn.exec(sql, values).await;
     rows.map_err(|error| connect_error(&error))
 }
 

@@ -134,6 +134,7 @@ fn result_column(name: &str) -> ResultColumn {
         database: String::new(),
         table: String::new(),
         column: String::new(),
+        ..ResultColumn::default()
     }
 }
 
@@ -927,4 +928,76 @@ async fn a_refused_query_is_not_shown_again_for_ten_minutes() {
     world.passes(1);
     assert!(!ask(1, Prod, SQL).await.is_refusal);
     assert_eq!((questions(), ran()), (4, 3));
+}
+
+/// The same table after a migration that keeps the number of columns.
+fn swapped() -> Catalog {
+    let mut changed = catalog();
+    changed.databases[0].tables[0].columns.reverse();
+    changed
+}
+
+const UNION: &str = "SELECT * FROM users UNION ALL SELECT * FROM users";
+
+#[tokio::test]
+async fn a_change_on_the_server_is_noticed_before_the_user_is_asked() {
+    for environment in [Prod, Local] {
+        let memory = memory();
+        memory.get().server = Some(swapped());
+        let world = world(&memory);
+
+        let answer = world.query(environment, UNION).await;
+
+        // The analysis is of the new structure, in which the address comes first.
+        assert!(!answer.is_refusal, "{}", answer.text);
+        assert!(
+            answer
+                .text
+                .contains(r#""rows":[["[masked]","private-email"]]"#)
+        );
+        let id = if environment == Prod { "main" } else { "local" };
+        assert_eq!(memory.get().catalogs[id], swapped());
+    }
+
+    // Without a new check nobody knows what the columns mean.
+    let memory = memory();
+    memory.get().server = Some(swapped());
+    memory.get().meanwhile = Some(Box::new(|outside| {
+        outside.connections[1] = connection("main", Prod, false);
+    }));
+    let world = world(&memory);
+    let answer = world.query(Prod, UNION).await;
+    assert!(answer.text.contains("have changed"), "{}", answer.text);
+    assert_eq!(world.steps(), ["entry opened", "entry completed"]);
+}
+
+#[tokio::test]
+async fn a_change_on_the_server_after_the_question_is_a_refusal() {
+    let memory = memory();
+    let world = world(&memory);
+    *world.server.answer.lock().unwrap() = Some(Err(ReadError::Changed));
+
+    let answer = world.query(Prod, SQL).await;
+
+    assert!(answer.is_refusal && answer.text.contains("nothing has run"));
+    assert_eq!(world.entry().0.outcome, AgentOutcome::Refused);
+}
+
+#[tokio::test]
+async fn another_server_needs_the_user_or_a_new_check() {
+    let mut other = catalog();
+    other.server.uuid = "two".to_owned();
+
+    let memory = memory();
+    memory.get().server = Some(other);
+    let world = world(&memory);
+    // `Local` asks nobody, so the app does not get used to a new server by itself.
+    let answer = world.query(Local, SQL).await;
+    assert!(answer.is_refusal);
+    assert!(world.entry().0.note.unwrap().contains("another server"));
+    assert_eq!(world.server.received.lock().unwrap().len(), 0);
+
+    let answer = world.query(Prod, SQL).await;
+    assert!(!answer.is_refusal, "{}", answer.text);
+    assert_eq!(memory.get().catalogs["main"].server.uuid, "two");
 }

@@ -4,7 +4,10 @@ use mysql_async::{
     Column, Row, Value,
     consts::ColumnType::{self, *},
 };
-use query_pass_domain::result::{self, ResultColumn};
+use query_pass_domain::{
+    result::{self, ResultColumn},
+    schema::Holds,
+};
 
 /// The character set of data that is not text.
 const BINARY: u16 = 63;
@@ -15,6 +18,25 @@ pub(super) fn column(column: &Column) -> ResultColumn {
         database: column.schema_str().into_owned(),
         table: column.org_table_str().into_owned(),
         column: column.org_name_str().into_owned(),
+        holds: holds(column),
+    }
+}
+
+fn holds(column: &Column) -> Holds {
+    match column.column_type() {
+        // The server sends one digit for `BOOL` and `TINYINT(1)` only.
+        MYSQL_TYPE_TINY | MYSQL_TYPE_BIT if column.column_length() == 1 => Holds::Flag,
+        MYSQL_TYPE_TINY | MYSQL_TYPE_SHORT | MYSQL_TYPE_INT24 | MYSQL_TYPE_LONG
+        | MYSQL_TYPE_LONGLONG => Holds::WholeNumber,
+        MYSQL_TYPE_FLOAT | MYSQL_TYPE_DOUBLE => Holds::Fraction,
+        MYSQL_TYPE_DECIMAL | MYSQL_TYPE_NEWDECIMAL if column.decimals() > 0 => Holds::Fraction,
+        MYSQL_TYPE_DATE
+        | MYSQL_TYPE_NEWDATE
+        | MYSQL_TYPE_DATETIME
+        | MYSQL_TYPE_DATETIME2
+        | MYSQL_TYPE_TIMESTAMP
+        | MYSQL_TYPE_TIMESTAMP2 => Holds::Moment,
+        _ => Holds::Anything,
     }
 }
 

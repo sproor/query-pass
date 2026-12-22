@@ -20,7 +20,7 @@ pub use clock::Clock;
 pub use connection_store::ConnectionStore;
 pub use history_store::HistoryStore;
 pub use read_executor::{ReadError, ReadExecutor, ReadRows};
-pub use rights_reader::{ConnectError, RightsReader};
+pub use rights_reader::{ConnectError, RightsReader, Standing};
 pub use secret_store::{SecretError, SecretStore};
 pub use settings_store::SettingsStore;
 pub use tunnel::{Address, TunnelError, Tunnels};

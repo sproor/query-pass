@@ -39,8 +39,9 @@ pub fn table(name: &str, columns: &str) -> Table {
                 name: column.to_owned(),
                 invisible: false,
                 generated: None,
-                is_text: true,
+                data_type: "varchar(100)".to_owned(),
                 rights: [Right::Select].into(),
+                ..Column::default()
             })
             .collect(),
     }

@@ -20,7 +20,7 @@ use sqlparser::ast::{Query, Statement};
 pub use allowlist::INTRODUCERS;
 pub(crate) use allowlist::{is_dual, is_introducer, is_typed_literal, table_ref};
 pub(crate) use checked::clean_definition;
-pub use checked::{CheckError, CheckedRead};
+pub use checked::{CheckError, CheckedRead, Shape, TableShape};
 pub use cleared::{Approval, ApprovalRequest, ClearanceError, ClearedRead};
 pub use error::{Effect, StatementError};
 pub use functions::ALLOWED_FUNCTIONS;

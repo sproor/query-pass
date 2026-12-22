@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use sqlparser::ast::{Query, Statement};
 
-use crate::schema::Catalog;
+use crate::schema::{Catalog, Column, View};
 
 use super::{
     ReadStatement, TableRef,
@@ -29,12 +29,57 @@ pub enum CheckError {
     },
 }
 
+/// Everything the analysis of a statement was built on: its tables and the views and tables behind
+/// them. If one of them is different on the server, the masks would sit on the wrong columns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shape {
+    /// The server that the structure comes from.
+    pub server_uuid: String,
+    pub tables: Vec<TableShape>,
+}
+
+/// What one table or view looked like. Rights are left out: the server checks them itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableShape {
+    pub database: String,
+    pub name: String,
+    columns: Vec<ColumnShape>,
+    /// The definition of a view.
+    view: Option<View>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ColumnShape {
+    name: String,
+    data_type: String,
+    invisible: bool,
+    generated: Option<String>,
+}
+
+impl TableShape {
+    pub fn new(database: &str, name: &str, columns: &[Column], view: Option<&View>) -> Self {
+        let columns = columns.iter().map(|column| ColumnShape {
+            name: column.name.clone(),
+            data_type: column.data_type.clone(),
+            invisible: column.invisible,
+            generated: column.generated.clone(),
+        });
+        Self {
+            database: database.to_owned(),
+            name: name.to_owned(),
+            columns: columns.collect(),
+            view: view.cloned(),
+        }
+    }
+}
+
 /// A read of an agent whose tables are all known and whose views do nothing but read. The fields
 /// are private, so nothing else can be analysed, masked or run for an agent.
 #[derive(Debug, Clone)]
 pub struct CheckedRead {
     statement: ReadStatement,
     database: Option<String>,
+    shape: Shape,
 }
 
 impl CheckedRead {
@@ -44,15 +89,13 @@ impl CheckedRead {
         catalog: &Catalog,
         database: Option<&str>,
     ) -> Result<Self, CheckError> {
-        let problem = problems(
+        let behind = behind(
             statement.tables(),
             statement.with_names(),
             catalog,
             database,
-        )
-        .into_iter()
-        .next();
-        match problem {
+        );
+        match behind.problems.into_iter().next() {
             Some(problem) => {
                 tracing::debug!("statement refused because of a table or view");
                 Err(problem)
@@ -60,8 +103,16 @@ impl CheckedRead {
             None => Ok(Self {
                 statement,
                 database: database.map(str::to_owned),
+                shape: Shape {
+                    server_uuid: catalog.server.uuid.clone(),
+                    tables: behind.tables,
+                },
             }),
         }
+    }
+
+    pub fn shape(&self) -> &Shape {
+        &self.shape
     }
 
     pub fn statement(&self) -> &ReadStatement {
@@ -81,7 +132,8 @@ pub(super) fn called_function<'a>(
     catalog: &Catalog,
     database: Option<&str>,
 ) -> Option<StatementError> {
-    problems(tables, with_names, catalog, database)
+    behind(tables, with_names, catalog, database)
+        .problems
         .into_iter()
         .find_map(|problem| match problem {
             CheckError::View { view, reason } if reason.effect() >= Effect::Unproven => {
@@ -94,13 +146,20 @@ pub(super) fn called_function<'a>(
         })
 }
 
+/// What a statement reads, through all views.
+struct Behind {
+    tables: Vec<TableShape>,
+    problems: Vec<CheckError>,
+}
+
 /// `with_names` are looked at only where the catalog has a view of that name.
-fn problems<'a>(
+fn behind<'a>(
     tables: impl IntoIterator<Item = &'a TableRef>,
     with_names: &[TableRef],
     catalog: &Catalog,
     database: Option<&str>,
-) -> Vec<CheckError> {
+) -> Behind {
+    let mut shapes = Vec::new();
     let mut problems = Vec::new();
     let mut seen = HashSet::new();
     let views = |names: &[TableRef], database: Option<&str>| {
@@ -134,12 +193,19 @@ fn problems<'a>(
             });
             continue;
         };
-        let Some(view) = &found.view else {
-            continue;
-        };
         if !seen.insert((database.clone(), found.name.clone())) {
             continue;
         }
+        let view = found.view.as_ref();
+        shapes.push(TableShape::new(
+            &database,
+            &found.name,
+            &found.columns,
+            view,
+        ));
+        let Some(view) = view else {
+            continue;
+        };
         let name = format!("{database}.{}", found.name);
 
         let read = match &view.definition {
@@ -163,7 +229,10 @@ fn problems<'a>(
             Err(reason) => problems.push(CheckError::View { view: name, reason }),
         }
     }
-    problems
+    Behind {
+        tables: shapes,
+        problems,
+    }
 }
 
 /// The query of a view that does nothing but read.

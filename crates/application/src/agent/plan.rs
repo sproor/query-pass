@@ -5,7 +5,6 @@ use query_pass_domain::{
     masking::{Analysis, analyse},
     ports::{CatalogStore, ConnectionStore, StoreError},
     profile::{Caller, Decision, Environment, Profile, Request, select},
-    schema::Catalog,
     statement::{CheckedRead, Need, ReadStatement, Right, TableRef},
 };
 
@@ -20,12 +19,11 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    /// Whether a newer check has come to the same result: the same connection, the same database
-    /// and the same columns behind every name.
+    /// Whether a newer check has come to the same result: the same connection, the same database,
+    /// the same tables and the same columns behind every name.
     pub(super) fn is_same(&self, newer: &Self) -> bool {
-        let server = |catalog: &Catalog| catalog.server.uuid.clone();
         self.profile.connection == newer.profile.connection
-            && server(&self.profile.catalog) == server(&newer.profile.catalog)
+            && self.read.shape() == newer.read.shape()
             && self.read.database() == newer.read.database()
             && self.analysis == newer.analysis
     }

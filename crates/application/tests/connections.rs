@@ -9,7 +9,9 @@ use query_pass_application::connections::{
 };
 use query_pass_domain::{
     ports::{ConnectError, SecretError},
-    profile::{ConnectionError, ConnectionSettings, Environment, ProfileId, Secret, Tls},
+    profile::{
+        Connection, ConnectionError, ConnectionSettings, Environment, ProfileId, Secret, Tls,
+    },
     schema::{Catalog, Database, ServerInfo, TableNames, View},
     statement::Right,
 };
@@ -292,4 +294,28 @@ fn the_overview_shows_what_the_login_can_do() {
     catalog.read_only = true;
     assert!(overview(&catalog).server_is_read_only);
     assert!(rows(&catalog).iter().all(|row| row.2 == Access::No));
+}
+
+/// The check was started for the old address, by the user or by an agent with an unknown table.
+#[tokio::test]
+async fn a_late_check_never_stands_behind_a_changed_connection() {
+    let memory = memory();
+    let connections = use_cases(&memory);
+    connections.save(request("a", Some("one"))).await.unwrap();
+    let mut structure_of_the_new_server = catalog();
+    structure_of_the_new_server.server.uuid = "new".to_owned();
+    let expected = structure_of_the_new_server.clone();
+    memory.get().meanwhile = Some(Box::new(|outside| {
+        let mut settings = outside.connections[0].settings().clone();
+        settings.port += 1;
+        outside.connections[0] = Connection::new(settings).unwrap();
+        outside
+            .catalogs
+            .insert("a".to_owned(), structure_of_the_new_server);
+    }));
+
+    let checked = connections.check(&id("a")).await;
+
+    assert_eq!(checked, Err(CheckError::Outdated));
+    assert_eq!(memory.get().catalogs["a"], expected);
 }

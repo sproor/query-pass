@@ -26,9 +26,9 @@ use query_pass_domain::{
     ports::{
         ActivityLog, ApprovalDesk, ApprovalQuestion, CatalogStore, Clock, ConnectError,
         ConnectionStore, ReadError, ReadExecutor, ReadRows, RightsReader, SecretStore,
-        SettingsStore, StoreError, Tunnels,
+        SettingsStore, Standing, StoreError, Tunnels,
     },
-    profile::{Environment, ProfileId},
+    profile::{Environment, ProfileId, Secret},
     statement::{Approval, ApprovalRequest, ClearanceError, ClearedRead, ReadStatement},
 };
 
@@ -213,7 +213,7 @@ where
         let statement = ReadStatement::parse(sql).map_err(|error| {
             Reply::refused(AgentOutcome::Refused, format!("Not allowed: {error}."))
         })?;
-        let plan = self.plan(&statement, entry.environment).await?;
+        let plan = self.current_plan(&statement, entry.environment).await?;
         let name = plan.profile.connection.settings().name.clone();
         let cleared = self.clear(agent, entry, id, &statement, &plan).await;
         let (cleared, was_unmasked) = cleared.map_err(|reply| reply.on(&name))?;
@@ -236,6 +236,50 @@ where
         let mut reply = Reply::answered(text, Some(rows)).on(&name);
         reply.is_unmasked = is_unmasked;
         Ok(reply)
+    }
+
+    /// A plan that fits the server as it is now. After a change of its tables the masks would sit
+    /// on the wrong columns, so the rights are read again and everything is planned anew.
+    async fn current_plan(
+        &self,
+        statement: &ReadStatement,
+        environment: Environment,
+    ) -> Result<Plan, Reply> {
+        let plan = self.plan(statement, environment).await?;
+        let on = |reply: Reply| reply.on(&plan.profile.connection.settings().name);
+        let id = plan.profile.connection.id();
+        let password = self.password(id).await.map_err(on)?;
+        let compare =
+            self.connections
+                .rights
+                .compare(&plan.profile.connection, &password, plan.read.shape());
+        let standing = match race(compare, self.clock.sleep(RECHECK_LIMIT)).await {
+            First::Left(standing) => standing.map_err(|error| on(not_read(error.into())))?,
+            First::Right(()) => return Err(on(not_read(ConnectError::TooSlow.into()))),
+        };
+        match standing {
+            Standing::Same => return Ok(plan),
+            // `Local` runs without a question, so only the user can say that this server is it.
+            Standing::OtherServer if environment == Environment::Local => {
+                return Err(on(not_read(ReadError::OtherServer)));
+            }
+            Standing::OtherServer | Standing::Changed => {}
+        }
+
+        tracing::info!(connection = %id, "the tables have changed, reading the rights again");
+        let check = self.connections.check(id);
+        match race(check, self.clock.sleep(RECHECK_LIMIT)).await {
+            First::Left(Ok(_)) => self.plan(statement, environment).await,
+            First::Left(Err(error)) => Err(on(changed().with_note(error.to_string()))),
+            First::Right(()) => Err(on(changed())),
+        }
+    }
+
+    async fn password(&self, id: &ProfileId) -> Result<Secret, Reply> {
+        let password = self.connections.secrets.password(id).await;
+        let password = password.map_err(|error| cannot_connect().with_note(error.to_string()))?;
+        password
+            .ok_or_else(|| cannot_connect().with_note("there is no password for this connection"))
     }
 
     /// Chooses the connection and checks the statement against its structure. An unknown table can
@@ -375,12 +419,7 @@ where
     async fn run(&self, cleared: &ClearedRead) -> Result<ReadRows, Reply> {
         let id = cleared.connection().id();
         let working = async {
-            let password = self.connections.secrets.password(id).await;
-            let password =
-                password.map_err(|error| cannot_connect().with_note(error.to_string()))?;
-            let password = password.ok_or_else(|| {
-                cannot_connect().with_note("there is no password for this connection")
-            })?;
+            let password = self.password(id).await?;
             let read = self.executor.read(cleared, &password).await;
             read.map_err(not_read)
         };
@@ -449,6 +488,12 @@ fn not_cleared(error: ClearanceError) -> Reply {
     Reply::refused(outcome, text)
 }
 
+fn changed() -> Reply {
+    let text = "The tables or views behind this query have changed on the server, so nothing has \
+                run. Ask again.";
+    Reply::refused(AgentOutcome::Refused, text)
+}
+
 /// The reason can name hosts and logins, so only the user gets it.
 fn cannot_connect() -> Reply {
     let text = "The app cannot connect to the server. The user can see the reason in query-pass.";
@@ -462,9 +507,9 @@ fn not_read(error: ReadError) -> Reply {
             cannot_connect().with_note(format!("MySQL error {code}: {message}"))
         }
         ReadError::Connect(error) => cannot_connect().with_note(error.to_string()),
-        ReadError::OtherServer => cannot_connect().with_note(
-            "another server answers at the address of this Local connection: check it again",
-        ),
+        ReadError::OtherServer => cannot_connect()
+            .with_note("another server answers at the address of this connection: check it again"),
+        ReadError::Changed => changed(),
         ReadError::Server { code, message } => failed(error_text(code, &message)),
         ReadError::Busy => failed(
             "Too many queries of agents are running already. Try again in a minute.".to_owned(),

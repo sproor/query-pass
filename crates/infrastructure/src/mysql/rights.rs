@@ -3,19 +3,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mysql_async::Conn;
+use mysql_async::{Conn, Value};
 use query_pass_domain::{
-    ports::{ConnectError, RightsReader, Tunnels},
+    ports::{ConnectError, RightsReader, Standing, Tunnels},
     profile::{Connection, Secret},
     schema::{Catalog, Column, Database, ServerInfo, Table, TableNames, View},
-    statement::Right,
+    statement::{Right, Shape, TableShape},
 };
 use tokio::time::timeout;
 
-use super::{MySql, grants::Grants, session::query};
+use super::{
+    MySql,
+    grants::Grants,
+    session::{query, query_with},
+};
 
 /// A server with thousands of tables needs a while, a lost network answers never.
 const READ_LIMIT: Duration = Duration::from_secs(60);
+/// A few tables only.
+const COMPARE_LIMIT: Duration = Duration::from_secs(10);
 /// Every login sees the same there, so nothing about it is remembered.
 const EVERYBODY: &str = "'information_schema'";
 
@@ -45,6 +51,21 @@ impl<T: Tunnels + Sync> RightsReader for MySql<T> {
         );
         Ok(catalog)
     }
+
+    async fn compare(
+        &self,
+        connection: &Connection,
+        password: &Secret,
+        known: &Shape,
+    ) -> Result<Standing, ConnectError> {
+        let mut session = self.open(connection, password, None).await?;
+        let standing = timeout(COMPARE_LIMIT, compare(&mut session.conn, known))
+            .await
+            .map_err(|_| ConnectError::TooSlow)??;
+        session.close().await;
+        tracing::debug!(connection = %connection.id(), ?standing, "structure compared");
+        Ok(standing)
+    }
 }
 
 type TableKey = (String, String);
@@ -53,8 +74,8 @@ async fn read(conn: &mut Conn) -> Result<(Catalog, usize), ConnectError> {
     let (server, lower_case, read_only) = read_server(conn).await?;
     let lines: Vec<String> = query(conn, "SHOW GRANTS").await?;
     let grants = Grants::parse(lines.iter().map(String::as_str));
-    let mut columns = read_columns(conn).await?;
-    let mut views = read_views(conn).await?;
+    let mut columns = read_columns(conn, None).await?;
+    let mut views = read_views(conn, None).await?;
 
     let names: Vec<String> = query(
         conn,
@@ -122,22 +143,38 @@ async fn read_server(conn: &mut Conn) -> Result<(ServerInfo, u8, bool), ConnectE
     Ok((server, lower_case, read_only))
 }
 
-/// `PRIVILEGES` counts the active roles, so it holds the true rights to each column.
-async fn read_columns(conn: &mut Conn) -> Result<HashMap<TableKey, Vec<Column>>, ConnectError> {
-    type Row = (String, String, String, String, String, String, String);
-    let rows: Vec<Row> = query(
+/// `PRIVILEGES` counts the active roles, so it holds the true rights to each column. `tables`
+/// limits what is read, `None` reads everything.
+async fn read_columns(
+    conn: &mut Conn,
+    tables: Option<&[TableKey]>,
+) -> Result<HashMap<TableKey, Vec<Column>>, ConnectError> {
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    );
+    let (filter, values) = only(tables);
+    let rows: Vec<Row> = query_with(
         conn,
         &format!(
             "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGES, EXTRA, \
-             GENERATION_EXPRESSION, DATA_TYPE \
-             FROM information_schema.COLUMNS WHERE TABLE_SCHEMA <> {EVERYBODY} \
+             GENERATION_EXPRESSION, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY \
+             FROM information_schema.COLUMNS WHERE TABLE_SCHEMA <> {EVERYBODY}{filter} \
              ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"
         ),
+        values,
     )
     .await?;
 
     let mut columns: HashMap<TableKey, Vec<Column>> = HashMap::new();
-    for (database, table, name, privileges, extra, expression, data_type) in rows {
+    for (database, table, name, privileges, extra, expression, data_type, nullable, key) in rows {
         let rights = privileges
             .split(',')
             .filter_map(|privilege| match privilege {
@@ -150,21 +187,27 @@ async fn read_columns(conn: &mut Conn) -> Result<HashMap<TableKey, Vec<Column>>,
             name,
             invisible: extra.contains("INVISIBLE"),
             generated: Some(expression).filter(|text| !text.is_empty()),
-            is_text: ["char", "varchar", "json"].contains(&data_type.as_str())
-                || data_type.ends_with("text"),
+            data_type,
+            nullable: nullable == "YES",
+            key,
             rights: rights.collect(),
         });
     }
     Ok(columns)
 }
 
-async fn read_views(conn: &mut Conn) -> Result<HashMap<TableKey, View>, ConnectError> {
-    let rows: Vec<(String, String, String)> = query(
+async fn read_views(
+    conn: &mut Conn,
+    tables: Option<&[TableKey]>,
+) -> Result<HashMap<TableKey, View>, ConnectError> {
+    let (filter, values) = only(tables);
+    let rows: Vec<(String, String, String)> = query_with(
         conn,
         &format!(
             "SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS \
-             WHERE TABLE_SCHEMA <> {EVERYBODY}"
+             WHERE TABLE_SCHEMA <> {EVERYBODY}{filter}"
         ),
+        values,
     )
     .await?;
     let view = |(database, table, definition): (_, _, String)| {
@@ -173,4 +216,46 @@ async fn read_views(conn: &mut Conn) -> Result<HashMap<TableKey, View>, ConnectE
         ((database, table), View { definition })
     };
     Ok(rows.into_iter().map(view).collect())
+}
+
+/// The end of a condition for these tables, with its values.
+fn only(tables: Option<&[TableKey]>) -> (String, Vec<Value>) {
+    let Some(tables) = tables else {
+        return (String::new(), Vec::new());
+    };
+    let places = vec!["(?, ?)"; tables.len()].join(", ");
+    let values = tables
+        .iter()
+        .flat_map(|(database, table)| [database, table]);
+    (
+        format!(" AND (TABLE_SCHEMA, TABLE_NAME) IN ({places})"),
+        values.map(Value::from).collect(),
+    )
+}
+
+/// Compares the tables behind a statement with what they were when it was checked.
+pub(super) async fn compare(conn: &mut Conn, known: &Shape) -> Result<Standing, ConnectError> {
+    let uuid: Option<String> = query(conn, "SELECT @@server_uuid").await?.pop();
+    if known.server_uuid.is_empty() || uuid.as_ref() != Some(&known.server_uuid) {
+        return Ok(Standing::OtherServer);
+    }
+    if known.tables.is_empty() {
+        return Ok(Standing::Same);
+    }
+    let keys: Vec<TableKey> = known
+        .tables
+        .iter()
+        .map(|table| (table.database.clone(), table.name.clone()))
+        .collect();
+    let mut columns = read_columns(conn, Some(&keys)).await?;
+    let mut views = read_views(conn, Some(&keys)).await?;
+    let is_same = known.tables.iter().zip(keys).all(|(table, key)| {
+        let columns = columns.remove(&key).unwrap_or_default();
+        *table == TableShape::new(&key.0, &key.1, &columns, views.remove(&key).as_ref())
+    });
+    Ok(if is_same {
+        Standing::Same
+    } else {
+        Standing::Changed
+    })
 }

@@ -53,8 +53,9 @@ fn catalog() -> Catalog {
                     name: "email".to_owned(),
                     invisible: true,
                     generated: None,
-                    is_text: true,
+                    data_type: "varchar(100)".to_owned(),
                     rights: [Right::Select, Right::Update].into(),
+                    ..Column::default()
                 }],
             }],
         }],
@@ -69,7 +70,10 @@ async fn ids(storage: &Storage) -> Vec<String> {
 #[tokio::test]
 async fn connections_survive_a_restart() {
     let (dir, storage) = storage();
-    storage.save_connection(&connection("a")).await.unwrap();
+    storage
+        .save_connection(&connection("a"), None)
+        .await
+        .unwrap();
     drop(storage);
 
     let storage = Storage::open(&dir.path().join("query-pass")).unwrap();
@@ -81,13 +85,16 @@ async fn connections_survive_a_restart() {
 async fn saving_again_replaces_a_connection_in_its_place() {
     let (_dir, storage) = storage();
     for id in ["a", "b"] {
-        storage.save_connection(&connection(id)).await.unwrap();
+        storage
+            .save_connection(&connection(id), None)
+            .await
+            .unwrap();
     }
 
     let mut changed = connection("a").settings().clone();
     changed.name = "Renamed".to_owned();
     let changed = Server::new(changed).unwrap();
-    storage.save_connection(&changed).await.unwrap();
+    storage.save_connection(&changed, None).await.unwrap();
 
     assert_eq!(
         storage.connections().await.unwrap(),
@@ -99,14 +106,20 @@ async fn saving_again_replaces_a_connection_in_its_place() {
 async fn connections_keep_the_order_of_the_user() {
     let (_dir, storage) = storage();
     for id in ["a", "b", "c", "d"] {
-        storage.save_connection(&connection(id)).await.unwrap();
+        storage
+            .save_connection(&connection(id), None)
+            .await
+            .unwrap();
     }
 
     let order = ["c", "a"].map(|id| ProfileId(id.to_owned()));
     storage.reorder_connections(&order).await.unwrap();
     assert_eq!(ids(&storage).await, ["c", "a", "b", "d"]);
 
-    storage.save_connection(&connection("e")).await.unwrap();
+    storage
+        .save_connection(&connection("e"), None)
+        .await
+        .unwrap();
     assert_eq!(ids(&storage).await, ["c", "a", "b", "d", "e"]);
 }
 
@@ -114,24 +127,37 @@ async fn connections_keep_the_order_of_the_user() {
 async fn the_structure_belongs_to_its_connection() {
     let (_dir, storage) = storage();
     let id = ProfileId("a".to_owned());
-    assert!(
-        storage.save_catalog(&id, &catalog()).await.is_err(),
-        "no such connection"
-    );
+    let old = connection("a");
+    let saved = storage.save_catalog(&old, &catalog()).await.unwrap();
+    assert!(!saved, "no such connection");
 
-    storage.save_connection(&connection("a")).await.unwrap();
+    storage.save_connection(&old, None).await.unwrap();
     assert_eq!(storage.catalog(&id).await.unwrap(), None);
-    storage.save_catalog(&id, &catalog()).await.unwrap();
-    assert_eq!(storage.catalog(&id).await.unwrap(), Some(catalog()));
-    // Saving the settings again must not forget it.
-    storage.save_connection(&connection("a")).await.unwrap();
+    assert!(storage.save_catalog(&old, &catalog()).await.unwrap());
     assert_eq!(storage.catalog(&id).await.unwrap(), Some(catalog()));
 
-    storage.forget_catalog(&id).await.unwrap();
+    // The connection leads elsewhere now, and a check of the old place ends late.
+    let mut settings = old.settings().clone();
+    settings.port += 1;
+    let new = Server::new(settings).unwrap();
+    let mut structure = catalog();
+    structure.server.uuid = "another server".to_owned();
+    storage
+        .save_connection(&new, Some(&structure))
+        .await
+        .unwrap();
+    assert!(!storage.save_catalog(&old, &catalog()).await.unwrap());
+    assert_eq!(storage.catalog(&id).await.unwrap(), Some(structure));
+
+    // Saved without a check, so nothing is known about its server.
+    storage.save_connection(&old, None).await.unwrap();
     assert_eq!(storage.catalog(&id).await.unwrap(), None);
-    storage.save_catalog(&id, &catalog()).await.unwrap();
+    storage
+        .save_connection(&old, Some(&catalog()))
+        .await
+        .unwrap();
     storage.delete_connection(&id).await.unwrap();
-    storage.save_connection(&connection("a")).await.unwrap();
+    assert!(!storage.save_catalog(&old, &catalog()).await.unwrap());
     assert_eq!(storage.catalog(&id).await.unwrap(), None);
 }
 
@@ -211,7 +237,10 @@ async fn only_the_user_can_read_the_files() {
     fs::set_permissions(&dir, Permissions::from_mode(0o755)).unwrap();
 
     let storage = Storage::open(&dir).unwrap();
-    storage.save_connection(&connection("a")).await.unwrap();
+    storage
+        .save_connection(&connection("a"), None)
+        .await
+        .unwrap();
 
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&dir), 0o700);
@@ -238,7 +267,10 @@ fn a_file_of_a_newer_version_is_refused() {
 #[tokio::test]
 async fn there_is_no_place_for_a_password() {
     let (_dir, storage) = storage();
-    storage.save_connection(&connection("a")).await.unwrap();
+    storage
+        .save_connection(&connection("a"), None)
+        .await
+        .unwrap();
 
     let database = storage.connection.lock().unwrap();
     let mut names = database
@@ -281,7 +313,10 @@ async fn there_is_no_place_for_a_password() {
 #[tokio::test]
 async fn an_unsafe_connection_in_the_file_is_not_accepted() {
     let (_dir, storage) = storage();
-    storage.save_connection(&connection("a")).await.unwrap();
+    storage
+        .save_connection(&connection("a"), None)
+        .await
+        .unwrap();
     let change = r#"UPDATE connections SET settings = replace(settings, '"prod"', '"local"')"#;
     storage
         .connection

@@ -797,3 +797,82 @@ fn the_description_of_the_tool_tells_the_truth() {
         assert!(ReadStatement::parse(sql).is_ok(), "{sql}");
     }
 }
+
+/// Migrations that keep the number of columns, and statements for which the server does not say
+/// which column a value comes from.
+const MIGRATED: &[(&str, &str)] = &[
+    (
+        "ALTER TABLE app_db.users MODIFY COLUMN api_token VARCHAR(64) FIRST",
+        "SELECT * FROM users UNION SELECT * FROM users",
+    ),
+    (
+        "ALTER TABLE app_db.orders DROP COLUMN total, ADD COLUMN contact_phone VARCHAR(30) \
+         DEFAULT '+1 202 555 0142' FIRST",
+        "SELECT t.* FROM (SELECT * FROM orders LIMIT 5) t (a, b, c, d)",
+    ),
+    (
+        "ALTER TABLE app_db.settings RENAME COLUMN value TO api_token",
+        "SELECT * FROM app_db.settings UNION ALL SELECT * FROM app_db.settings",
+    ),
+    (
+        "CREATE OR REPLACE VIEW app_db.user_contacts AS SELECT phone AS id, name AS contact \
+         FROM app_db.users",
+        "SELECT id FROM user_contacts",
+    ),
+    (
+        "ALTER TABLE app_db.products DROP COLUMN price, ADD COLUMN price VARCHAR(200) \
+         GENERATED ALWAYS AS (LOWER(name)) VIRTUAL",
+        "SELECT price FROM products UNION SELECT price FROM products",
+    ),
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_migration_does_not_move_the_masks() {
+    let server = MySql::start().unwrap();
+    server
+        .run_as_root("UPDATE app_db.settings SET value = 'sample-setting'")
+        .unwrap();
+    let app = App::start(&server).await;
+    let agent = app.agent("attacker").await;
+
+    for (migration, sql) in MIGRATED {
+        server.run_as_root(migration).unwrap();
+        for environment in ["local", "prod"] {
+            let (text, is_error) = attack(&agent, environment, sql).await;
+            assert!(!is_error, "{text}");
+            let mut personal = PERSONAL.iter().chain(&["notebook"]);
+            let leak = personal.find(|part| text.contains(**part));
+            assert_eq!(leak, None, "{migration}\n{sql}\n{text}");
+        }
+    }
+
+    // An ordinary new column hides nothing else.
+    server
+        .run_as_root("ALTER TABLE app_db.orders ADD COLUMN gift_note VARCHAR(20) DEFAULT 'wrapped'")
+        .unwrap();
+    let (text, _) = agent.query("local", "SELECT * FROM orders").await;
+    assert!(text.contains("wrapped"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_migration_while_the_user_is_asked_stops_the_query() {
+    let server = MySql::start().unwrap();
+    let app = App::start(&server).await;
+    app.user(User::IsAway);
+    let agent = app.agent("attacker").await;
+
+    for (migration, sql) in MIGRATED {
+        let sent = agent
+            .start("query", json!({"environment": "prod", "sql": sql}))
+            .await;
+        while !app.desk.is_waiting() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        server.run_as_root(migration).unwrap();
+        sleep(Duration::from_millis(1010)).await;
+        assert!(app.desk.answer(app.desk.cards()[0].id, true));
+
+        let (text, is_error) = sent.text().await;
+        assert!(is_error && text.contains("have changed"), "{sql}\n{text}");
+    }
+}

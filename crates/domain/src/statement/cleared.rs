@@ -1,13 +1,12 @@
 use crate::profile::{Connection, Environment, Profile};
 
-use super::CheckedRead;
+use super::{CheckedRead, Shape};
 
 /// What the user sees before an agent's statement runs on a production server. It holds the exact
 /// connection and statement that an approval clears.
 #[derive(Debug, Clone)]
 pub struct ApprovalRequest {
     connection: Connection,
-    server_uuid: String,
     statement: CheckedRead,
 }
 
@@ -15,7 +14,6 @@ impl ApprovalRequest {
     pub fn new(profile: &Profile, statement: CheckedRead) -> Self {
         Self {
             connection: profile.connection.clone(),
-            server_uuid: profile.catalog.server.uuid.clone(),
             statement,
         }
     }
@@ -62,7 +60,6 @@ pub enum ClearanceError {
 #[derive(Debug)]
 pub struct ClearedRead {
     connection: Connection,
-    server_uuid: String,
     statement: CheckedRead,
 }
 
@@ -74,12 +71,10 @@ impl ClearedRead {
         }
         let ApprovalRequest {
             connection,
-            server_uuid,
             statement,
         } = ApprovalRequest::new(profile, statement);
         Ok(Self {
             connection,
-            server_uuid,
             statement,
         })
     }
@@ -91,7 +86,6 @@ impl ClearedRead {
         match approval {
             Approval::Approved => Ok(Self {
                 connection: request.connection,
-                server_uuid: request.server_uuid,
                 statement: request.statement,
             }),
             Approval::Refused => Err(ClearanceError::RefusedByUser),
@@ -105,9 +99,9 @@ impl ClearedRead {
         &self.connection
     }
 
-    /// The server that was there at the last check of the rights.
-    pub fn server_uuid(&self) -> &str {
-        &self.server_uuid
+    /// What the tables must still look like, and on which server.
+    pub fn shape(&self) -> &Shape {
+        self.statement.shape()
     }
 
     pub fn sql(&self) -> &str {

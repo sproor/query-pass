@@ -72,8 +72,9 @@ pub async fn read_catalog(conn: &mut Conn) -> Catalog {
             name: column,
             invisible: extra.contains("INVISIBLE"),
             generated: Some(expression).filter(|text| !text.is_empty()),
-            is_text: true,
+            data_type: "varchar(100)".to_owned(),
             rights: [Right::Select].into(),
+            ..Column::default()
         });
     }
     Catalog {
@@ -114,6 +115,7 @@ pub async fn run(conn: &mut Conn, sql: &str) -> Result<Answer, Failure> {
             database: column.schema_str().into_owned(),
             table: column.org_table_str().into_owned(),
             column: column.org_name_str().into_owned(),
+            ..ResultColumn::default()
         });
         let columns = columns.collect();
         let rows: Vec<Row> = result.collect().await?;

@@ -62,16 +62,13 @@ where
         if let Some(password) = &request.password {
             self.secrets.save_password(id, password).await?;
         }
-        if let Err(error) = self.store.save_connection(&connection).await {
+        // Without a check nothing is remembered: the old structure may be of another server.
+        let saved = self.store.save_connection(&connection, catalog.as_ref());
+        if let Err(error) = saved.await {
             if request.password.is_some() {
                 self.restore_password(&connection, old_password).await;
             }
             return Err(error.into());
-        }
-        match &catalog {
-            Some(catalog) => self.store.save_catalog(id, catalog).await?,
-            // What is remembered may belong to another server or login.
-            None => self.store.forget_catalog(id).await?,
         }
         tracing::info!(connection = %id, checked = catalog.is_some(), "connection saved");
         Ok(catalog)

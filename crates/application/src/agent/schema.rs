@@ -141,6 +141,7 @@ pub(super) fn describe_table(
         database: String::new(),
         table: String::new(),
         column: String::new(),
+        ..ResultColumn::default()
     });
     let masking = decide(&plan.analysis, &silent.collect::<Vec<_>>(), rules, false);
     let columns = names.into_iter().zip(Masking::treatments(&masking));

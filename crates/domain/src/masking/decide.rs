@@ -121,6 +121,7 @@ fn with_metadata(treatment: Treatment, column: &ResultColumn, rules: &Rules) -> 
         database: column.database.clone(),
         table: column.table.clone(),
         column: column.column.clone(),
+        holds: column.holds,
     };
     match (treatment, rules.kind_of(&named)) {
         (Treatment::Show, Some(_)) => Treatment::Hide,

@@ -6,7 +6,6 @@ use query_pass_domain::{
 fn clear(connection: Connection, statement: CheckedRead) -> ClearedRead {
     ClearedRead {
         connection,
-        server_uuid: String::new(),
         statement,
     }
 }

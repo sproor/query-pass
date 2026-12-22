@@ -18,7 +18,7 @@ use sqlparser::ast::{
 };
 
 use crate::{
-    schema::{Catalog, Table},
+    schema::{Catalog, Column, Holds, Table},
     statement::{
         CheckedRead, clean_definition, is_allowed_function, is_dual, is_introducer, is_row_id,
         is_system_database, is_typed_literal,
@@ -62,6 +62,7 @@ pub struct ColumnRef {
     pub database: String,
     pub table: String,
     pub column: String,
+    pub holds: Holds,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +283,7 @@ impl<'a> Analyser<'a> {
                 let columns = table.columns.iter();
                 let same = columns.filter(|column| used.contains(&column.name.to_lowercase()));
                 same.map(move |column| ColumnRef {
+                    holds: column.holds(),
                     database: database.clone(),
                     table: table.name.clone(),
                     column: column.name.clone(),
@@ -843,10 +845,11 @@ impl<'a> Analyser<'a> {
     }
 
     fn columns_of_table(&mut self, database: &str, table: &'a Table) -> Outputs {
-        let column_ref = |column: &str| ColumnRef {
+        let column_ref = |column: &Column| ColumnRef {
             database: database.to_owned(),
             table: table.name.clone(),
-            column: column.to_owned(),
+            column: column.name.clone(),
+            holds: column.holds(),
         };
         let origins: Vec<_> = match &table.view {
             None => self.origins_of_columns(table, column_ref),
@@ -857,7 +860,7 @@ impl<'a> Analyser<'a> {
                     Some(inner) if inner.len() == table.columns.len() => inner
                         .into_iter()
                         .zip(&table.columns)
-                        .map(|(inner, column)| inner.origin.through(column_ref(&column.name)))
+                        .map(|(inner, column)| inner.origin.through(column_ref(column)))
                         .collect(),
                     _ => {
                         self.unknown();
@@ -913,18 +916,18 @@ impl<'a> Analyser<'a> {
     fn origins_of_columns(
         &self,
         table: &Table,
-        column_ref: impl Fn(&str) -> ColumnRef,
+        column_ref: impl Fn(&Column) -> ColumnRef,
     ) -> Vec<Origin> {
         let mut known: Vec<Output> = Vec::new();
         for column in &table.columns {
             let origin = match &column.generated {
                 None => Origin::Direct {
-                    column: column_ref(&column.name),
+                    column: column_ref(column),
                     through: Vec::new(),
                 },
                 Some(expression) => self
                     .generated(expression, &known)
-                    .through(column_ref(&column.name)),
+                    .through(column_ref(column)),
             };
             known.push(Output {
                 name: Some(column.name.clone()),

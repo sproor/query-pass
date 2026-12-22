@@ -1,10 +1,11 @@
 use query_pass_domain::{
     ports::{ConnectionStore, StoreError},
     profile::{Connection, ProfileId},
+    schema::Catalog,
 };
 use rusqlite::params;
 
-use super::Storage;
+use super::{Storage, catalogs};
 
 impl ConnectionStore for Storage {
     async fn connections(&self) -> Result<Vec<Connection>, StoreError> {
@@ -18,8 +19,12 @@ impl ConnectionStore for Storage {
         .await
     }
 
-    async fn save_connection(&self, connection: &Connection) -> Result<(), StoreError> {
-        let connection = connection.clone();
+    async fn save_connection(
+        &self,
+        connection: &Connection,
+        structure: Option<&Catalog>,
+    ) -> Result<(), StoreError> {
+        let (connection, structure) = (connection.clone(), structure.cloned());
         self.run("save the connection", move |database| {
             database.execute(
                 "INSERT INTO connections (id, position, settings)
@@ -27,6 +32,11 @@ impl ConnectionStore for Storage {
                  ON CONFLICT (id) DO UPDATE SET settings = excluded.settings",
                 params![connection.id().0, serde_json::to_string(&connection)?],
             )?;
+            let sql = "DELETE FROM catalogs WHERE connection_id = ?1";
+            database.execute(sql, [&connection.id().0])?;
+            if let Some(structure) = &structure {
+                catalogs::put(database, connection.id(), structure)?;
+            }
             Ok(())
         })
         .await

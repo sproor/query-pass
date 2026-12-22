@@ -40,6 +40,7 @@ fn silent(name: &str) -> ResultColumn {
         database: String::new(),
         table: String::new(),
         column: String::new(),
+        ..ResultColumn::default()
     }
 }
 
@@ -49,6 +50,7 @@ fn from_table(table: &str, column: &str) -> ResultColumn {
         database: "app_db".to_owned(),
         table: table.to_owned(),
         column: column.to_owned(),
+        ..ResultColumn::default()
     }
 }
 

@@ -31,8 +31,11 @@ pub enum ReadError {
     Connect(#[from] ConnectError),
     #[error("several queries of agents are running already: try again in a minute")]
     Busy,
-    #[error("another server answers at the address of this Local connection")]
+    #[error("another server answers at the address of this connection")]
     OtherServer,
+    /// Nothing has run: the masks would sit on the wrong columns.
+    #[error("the tables have changed since the last check")]
+    Changed,
     #[error("MySQL error {code}: {message}")]
     Server { code: u16, message: String },
     #[error("the query was stopped, because it took too long")]

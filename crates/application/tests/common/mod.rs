@@ -13,11 +13,11 @@ use query_pass_domain::{
     masking::Rules,
     ports::{
         ActivityLog, Address, CatalogStore, ConnectError, ConnectionStore, RightsReader,
-        SecretError, SecretStore, SettingsStore, StoreError, TunnelError, Tunnels,
+        SecretError, SecretStore, SettingsStore, Standing, StoreError, TunnelError, Tunnels,
     },
     profile::{Connection, ProfileId, Secret},
     schema::{Catalog, Column, Table},
-    statement::Right,
+    statement::{Right, Shape, TableShape},
 };
 
 /// Everything outside the use cases. Each switch makes one part fail.
@@ -32,6 +32,8 @@ pub struct Outside {
     pub history: Vec<HistoryEntry>,
     pub rules: Rules,
     pub activity: Vec<(NewEntry, Option<(Completion, String)>)>,
+    /// Happens while the rights are being read.
+    pub meanwhile: Option<Box<dyn FnOnce(&mut Outside) + Send>>,
     pub log_is_broken: bool,
     pub log_breaks_later: bool,
     pub checked_with: Vec<Secret>,
@@ -65,7 +67,11 @@ impl ConnectionStore for &Memory {
         Ok(self.get().connections.clone())
     }
 
-    async fn save_connection(&self, connection: &Connection) -> Result<(), StoreError> {
+    async fn save_connection(
+        &self,
+        connection: &Connection,
+        structure: Option<&Catalog>,
+    ) -> Result<(), StoreError> {
         let mut outside = self.get();
         if outside.disk_is_full {
             return Err(disk_error());
@@ -75,6 +81,11 @@ impl ConnectionStore for &Memory {
             .connections
             .retain(|known| known.id() != connection.id());
         outside.connections.push(connection.clone());
+        outside.catalogs.remove(&connection.id().0);
+        if let Some(structure) = structure {
+            let id = connection.id().0.clone();
+            outside.catalogs.insert(id, structure.clone());
+        }
         Ok(())
     }
 
@@ -95,14 +106,18 @@ impl CatalogStore for &Memory {
         Ok(self.get().catalogs.get(&id.0).cloned())
     }
 
-    async fn save_catalog(&self, id: &ProfileId, catalog: &Catalog) -> Result<(), StoreError> {
-        self.get().catalogs.insert(id.0.clone(), catalog.clone());
-        Ok(())
-    }
-
-    async fn forget_catalog(&self, id: &ProfileId) -> Result<(), StoreError> {
-        self.get().catalogs.remove(&id.0);
-        Ok(())
+    async fn save_catalog(
+        &self,
+        connection: &Connection,
+        catalog: &Catalog,
+    ) -> Result<bool, StoreError> {
+        let mut outside = self.get();
+        let is_same = outside.connections.contains(connection);
+        if is_same {
+            let id = connection.id().0.clone();
+            outside.catalogs.insert(id, catalog.clone());
+        }
+        Ok(is_same)
     }
 }
 
@@ -146,7 +161,41 @@ impl RightsReader for &Memory {
         if outside.server_is_down {
             return Err(ConnectError::TooSlow);
         }
-        outside.server.clone().ok_or(ConnectError::AccessDenied)
+        let found = outside.server.clone().ok_or(ConnectError::AccessDenied);
+        if let Some(meanwhile) = outside.meanwhile.take() {
+            meanwhile(&mut outside);
+        }
+        found
+    }
+
+    async fn compare(
+        &self,
+        _connection: &Connection,
+        _password: &Secret,
+        known: &Shape,
+    ) -> Result<Standing, ConnectError> {
+        let outside = self.get();
+        if outside.server_is_down {
+            return Err(ConnectError::TooSlow);
+        }
+        let Some(server) = &outside.server else {
+            return Err(ConnectError::AccessDenied);
+        };
+        if server.server.uuid != known.server_uuid {
+            return Ok(Standing::OtherServer);
+        }
+        let is_same = known.tables.iter().all(|known| {
+            let found = server.table(&known.database, &known.name);
+            found.is_some_and(|table| {
+                let view = table.view.as_ref();
+                *known == TableShape::new(&known.database, &known.name, &table.columns, view)
+            })
+        });
+        Ok(if is_same {
+            Standing::Same
+        } else {
+            Standing::Changed
+        })
     }
 }
 
@@ -165,8 +214,9 @@ pub fn column(name: &str, rights: &[Right]) -> Column {
         name: name.to_owned(),
         invisible: false,
         generated: None,
-        is_text: true,
+        data_type: "varchar(100)".to_owned(),
         rights: rights.iter().copied().collect(),
+        ..Column::default()
     }
 }
 

@@ -1,4 +1,7 @@
-use crate::profile::{Connection, ProfileId};
+use crate::{
+    profile::{Connection, ProfileId},
+    schema::Catalog,
+};
 
 use super::StoreError;
 
@@ -6,10 +9,13 @@ use super::StoreError;
 pub trait ConnectionStore {
     fn connections(&self) -> impl Future<Output = Result<Vec<Connection>, StoreError>> + Send;
 
-    /// Replaces the connection with the same id. A new one goes to the end of the list.
+    /// Replaces the connection with the same id and what is remembered about its server, both at
+    /// once: an old structure must never stand behind a changed connection. A new connection goes
+    /// to the end of the list.
     fn save_connection(
         &self,
         connection: &Connection,
+        structure: Option<&Catalog>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
     /// Also forgets the structure of its server.

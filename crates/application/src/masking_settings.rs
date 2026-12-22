@@ -80,13 +80,15 @@ where
                     if !column.rights.contains(&Right::Select) {
                         continue;
                     }
+                    let is_text_column = column.is_text();
                     let name = ColumnRef {
+                        holds: column.holds(),
                         database: database.name.clone(),
                         table: table.name.clone(),
                         column: column.name,
                     };
                     let is_text = columns.entry(name).or_insert(false);
-                    *is_text |= column.is_text;
+                    *is_text |= is_text_column;
                 }
             }
         }

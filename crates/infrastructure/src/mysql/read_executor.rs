@@ -2,22 +2,17 @@ use std::{sync::Arc, time::Duration};
 
 use mysql_async::{Error, QueryResult, prelude::Queryable};
 use query_pass_domain::{
-    ports::{ReadError, ReadExecutor, ReadRows, Tunnels},
-    profile::{Connection, Environment, Secret},
+    ports::{ReadError, ReadExecutor, ReadRows, Standing, Tunnels},
+    profile::{Connection, Secret},
     result::{Row, Value},
-    statement::ClearedRead,
+    statement::{ClearedRead, Shape},
 };
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, oneshot},
     time::{Instant, sleep, sleep_until, timeout_at},
 };
 
-use super::{
-    MySql, Session,
-    cancel::Target,
-    session::{execute, query},
-    values,
-};
+use super::{MySql, Session, cancel::Target, rights::compare, session::execute, values};
 
 const MAX_ROWS: usize = 500;
 const MAX_BYTES: usize = 1024 * 1024;
@@ -78,19 +73,18 @@ struct Order {
     password: Secret,
     database: Option<String>,
     sql: String,
-    /// The server of a `Local` connection must be the one that was checked.
-    server_uuid: Option<String>,
+    /// What the tables must still look like, and on which server.
+    shape: Shape,
 }
 
 impl<T: Tunnels + Clone + Send + Sync + 'static> ReadExecutor for AgentReads<T> {
     async fn read(&self, read: &ClearedRead, password: &Secret) -> Result<ReadRows, ReadError> {
-        let is_local = read.connection().environment() == Environment::Local;
         self.run(Order {
             connection: read.connection().clone(),
             password: password.clone(),
             database: read.database().map(str::to_owned),
             sql: read.sql().to_owned(),
-            server_uuid: is_local.then(|| read.server_uuid().to_owned()),
+            shape: read.shape().clone(),
         })
         .await
     }
@@ -186,7 +180,7 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
             connection,
             password,
             database,
-            server_uuid,
+            shape,
             ..
         } = &self.order;
         let mut session = self
@@ -195,19 +189,20 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
             .await?;
         let conn = &mut session.conn;
 
-        if let Some(known) = server_uuid {
-            let found: Option<String> = query(conn, "SELECT @@server_uuid").await?.pop();
-            if known.is_empty() || found.as_ref() != Some(known) {
-                return Err(ReadError::OtherServer);
-            }
-        }
         let limit = self.limits.stop.as_millis();
         execute(conn, &format!("SET SESSION max_execution_time = {limit}")).await?;
         // The second statement alone does not stop `TRUNCATE`, `DROP` and others that commit by
         // themselves.
         execute(conn, "SET SESSION TRANSACTION READ ONLY").await?;
-        execute(conn, "START TRANSACTION READ ONLY").await?;
-        Ok(session)
+        // The snapshot is from before the comparison. A table that is rebuilt after it gives an
+        // error instead of rows.
+        let start = "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY";
+        execute(conn, start).await?;
+        match compare(conn, shape).await? {
+            Standing::Same => Ok(session),
+            Standing::Changed => Err(ReadError::Changed),
+            Standing::OtherServer => Err(ReadError::OtherServer),
+        }
     }
 
     /// Runs the statement until it is done, the time is over or nobody waits for it.

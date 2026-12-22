@@ -1,6 +1,7 @@
 use crate::{
     profile::{Connection, Secret},
     schema::Catalog,
+    statement::Shape,
 };
 
 use super::TunnelError;
@@ -12,6 +13,24 @@ pub trait RightsReader {
         connection: &Connection,
         password: &Secret,
     ) -> impl Future<Output = Result<Catalog, ConnectError>> + Send;
+
+    /// Connects and compares the tables behind a statement with what is remembered about them.
+    fn compare(
+        &self,
+        connection: &Connection,
+        password: &Secret,
+        known: &Shape,
+    ) -> impl Future<Output = Result<Standing, ConnectError>> + Send;
+}
+
+/// How a remembered structure stands to the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Same,
+    /// The masks would sit on the wrong columns.
+    Changed,
+    /// Another server answers at this address.
+    OtherServer,
 }
 
 /// Why a server cannot be used. No text here ever holds the password.

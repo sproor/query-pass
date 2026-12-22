@@ -14,6 +14,8 @@ use super::Connections;
 pub enum CheckError {
     #[error("this connection does not exist any more")]
     Deleted,
+    #[error("the connection was changed while it was checked: check it again")]
+    Outdated,
     #[error("there is no password for this connection: open it and enter the password")]
     NoPassword,
     #[error(transparent)]
@@ -40,7 +42,10 @@ where
         let password = password.ok_or(CheckError::NoPassword)?;
 
         let catalog = self.rights.read_rights(connection, &password).await?;
-        self.store.save_catalog(id, &catalog).await?;
+        if !self.store.save_catalog(connection, &catalog).await? {
+            tracing::info!(connection = %id, "a late check was thrown away");
+            return Err(CheckError::Outdated);
+        }
         tracing::info!(connection = %id, "connection checked");
         Ok(catalog)
     }

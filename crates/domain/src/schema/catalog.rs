@@ -64,7 +64,7 @@ pub struct View {
     pub definition: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Column {
     pub name: String,
     /// `INVISIBLE` columns are not part of `*`.
@@ -73,10 +73,62 @@ pub struct Column {
     /// The expression of a generated column, as the server writes it.
     #[serde(default)]
     pub generated: Option<String>,
-    /// Holds text, so it could hold personal data.
+    /// As the server writes it, for example `varchar(100)` or `enum('new','paid')`. Empty in a
+    /// structure that was remembered by an older version.
     #[serde(default)]
-    pub is_text: bool,
+    pub data_type: String,
+    #[serde(default)]
+    pub nullable: bool,
+    /// `PRI`, `UNI`, `MUL` or nothing.
+    #[serde(default)]
+    pub key: String,
     pub rights: BTreeSet<Right>,
+}
+
+/// What the type of a column says about its values. Some names look personal, but the type shows
+/// that nothing personal can stand there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Holds {
+    /// Text, or not known.
+    #[default]
+    Anything,
+    /// Yes or no.
+    Flag,
+    WholeNumber,
+    /// A number with digits after the point: an amount or a rate, never a number of a document.
+    Fraction,
+    /// A date, with or without a time.
+    Moment,
+}
+
+impl Column {
+    pub fn holds(&self) -> Holds {
+        let data_type = self.data_type.to_ascii_lowercase();
+        let (name, rest) = data_type
+            .split_once(['(', ' '])
+            .unwrap_or((data_type.as_str(), ""));
+        match name {
+            "tinyint" | "bit" if rest.starts_with("1)") => Holds::Flag,
+            "tinyint" | "smallint" | "mediumint" | "int" | "bigint" => Holds::WholeNumber,
+            "float" | "double" => Holds::Fraction,
+            "decimal" => {
+                let scale = rest.split(')').next().and_then(|size| size.split_once(','));
+                match scale {
+                    Some((_, scale)) if scale.trim() != "0" => Holds::Fraction,
+                    _ => Holds::Anything,
+                }
+            }
+            "date" | "datetime" | "timestamp" => Holds::Moment,
+            _ => Holds::Anything,
+        }
+    }
+
+    /// Holds text, so it could hold personal data.
+    pub fn is_text(&self) -> bool {
+        let data_type = self.data_type.to_ascii_lowercase();
+        let name = data_type.split(['(', ' ']).next().unwrap_or_default();
+        ["char", "varchar", "json"].contains(&name) || name.ends_with("text")
+    }
 }
 
 impl TableNames {
