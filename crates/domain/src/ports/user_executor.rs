@@ -94,8 +94,8 @@ pub enum ExecuteError {
     Lost,
     /// The statement was sent and could have changed something.
     #[error(
-        "the result is unknown: the connection was lost before the server answered. The change \
-         may have been made or not. Look at the data before you run it again"
+        "the connection was lost before the server answered. The change may have been made or \
+         not. Look at the data before you run it again"
     )]
     Unknown,
     #[error("LOAD DATA LOCAL is not supported: the app sends no files from this computer")]

@@ -501,6 +501,21 @@ async fn an_unproven_read_runs_on_the_read_only_server_after_a_confirmation() {
 }
 
 #[tokio::test]
+async fn the_plan_of_a_change_runs_at_once_where_the_change_could() {
+    let world = World::usual();
+    let queries = world.queries();
+
+    for (sql, connection) in [
+        ("EXPLAIN DELETE FROM users", "main"),
+        ("EXPLAIN SELECT id FROM users", "copy"),
+    ] {
+        let prepared = queries.prepare(request(sql)).await;
+        let target = finished(prepared.unwrap()).target;
+        assert_eq!(target.connection.id().0, connection, "{sql}");
+    }
+}
+
+#[tokio::test]
 async fn a_view_that_calls_a_function_needs_a_confirmation() {
     let mut view = table("report", vec![column("id", ALL)], &[]);
     view.view = Some(View {

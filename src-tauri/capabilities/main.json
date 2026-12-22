@@ -15,6 +15,12 @@
     "allow-stop-query",
     "allow-close-result",
     "allow-more-rows",
-    "allow-cell-text"
+    "allow-cell-text",
+    "allow-load-tabs",
+    "allow-save-tabs",
+    "allow-editor-structure",
+    "allow-copy-cells",
+    "allow-save-csv",
+    "allow-list-history"
   ]
 }

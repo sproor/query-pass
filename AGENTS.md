@@ -15,7 +15,7 @@ query-pass is a local Linux desktop app that runs SQL against several MySQL logi
 
 ## Project Structure
 
-Done so far: the safety rules in `crates/domain`, the local storage, keyring, SSH tunnels, MySQL sessions and the connections screen. Queries, agents and the MCP server come next.
+Done so far: the safety rules in `crates/domain`, the connections and the user's own queries with confirmation, history and export. Agents and the MCP server come next.
 
 ```
 query-pass/

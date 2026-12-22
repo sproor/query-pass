@@ -11,11 +11,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+gtk.workspace = true
 query-pass-application.workspace = true
 query-pass-domain.workspace = true
 query-pass-infrastructure.workspace = true
 serde.workspace = true
 tauri = { workspace = true, features = ["tray-icon"] }
+tauri-plugin-dialog.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

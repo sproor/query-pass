@@ -16,7 +16,9 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+query-pass-application.workspace = true
 query-pass-domain.workspace = true
+query-pass-infrastructure.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
 tracing-subscriber.workspace = true
 mysql_async.workspace = true

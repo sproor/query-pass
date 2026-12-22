@@ -74,9 +74,14 @@ struct Needs<'a> {
 
 fn needs(kind: &StatementKind) -> Needs<'_> {
     let (known, is_change, reason) = match kind {
-        StatementKind::Read { needs }
-        | StatementKind::Inspection { needs }
-        | StatementKind::UnprovenRead { needs, .. } => (Some(needs.as_slice()), false, None),
+        // A read-only server refuses even the plan of a change.
+        StatementKind::Inspection { needs } => {
+            let plans_change = needs.iter().any(|need| need.right != Right::Select);
+            (Some(needs.as_slice()), plans_change, None)
+        }
+        StatementKind::Read { needs } | StatementKind::UnprovenRead { needs, .. } => {
+            (Some(needs.as_slice()), false, None)
+        }
         StatementKind::Change(change) => (change.needs.as_deref(), true, None),
         StatementKind::Unreadable { reason, .. } | StatementKind::Unsupported { reason } => {
             (None, true, Some(reason))

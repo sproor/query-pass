@@ -35,6 +35,8 @@ pub fn run() -> ExitCode {
 fn start() -> Result<i32, Box<dyn std::error::Error>> {
     let services = Services::open()?;
     let app = tauri::Builder::default()
+        // Used from Rust only: the window has no permission for its commands.
+        .plugin(tauri_plugin_dialog::init())
         .manage(services)
         .invoke_handler(tauri::generate_handler![
             commands::connections::list_connections,
@@ -49,6 +51,12 @@ fn start() -> Result<i32, Box<dyn std::error::Error>> {
             commands::query::close_result,
             commands::query::more_rows,
             commands::query::cell_text,
+            commands::editor::load_tabs,
+            commands::editor::save_tabs,
+            commands::editor::editor_structure,
+            commands::export::copy_cells,
+            commands::export::save_csv,
+            commands::history::list_history,
         ])
         .build(tauri::generate_context!())?;
     Ok(app.run_return(|app, event| {

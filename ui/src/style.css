@@ -9,7 +9,12 @@
   --on-accent: light-dark(#ffffff, #0d1a23);
   --danger: light-dark(#b3261e, #f2867e);
   --good: light-dark(#23703f, #74cf94);
+  --on-good: light-dark(#ffffff, #0c1f13);
   --prod: light-dark(#9a4a00, #f0a95c);
+  --on-prod: light-dark(#ffffff, #241400);
+  --soft: light-dark(#eef1f3, #262c30);
+  --selected: light-dark(#cfe3f3, #2b4a5e);
+  --mono: ui-monospace, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace;
   font: 14px/1.45 system-ui, sans-serif;
   color: var(--text);
   background: var(--page);
@@ -17,6 +22,12 @@
 
 * {
   box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
 }
 
 body {

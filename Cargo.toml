@@ -16,6 +16,8 @@ query-pass-infrastructure = { path = "crates/infrastructure" }
 query-pass-ipc = { path = "crates/ipc" }
 query-pass-testkit = { path = "crates/testkit" }
 
+# The version that Tauri uses.
+gtk = "0.19"
 keyring = "4.2"
 mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-ring"] }
 rmcp = "3.16"
@@ -24,6 +26,7 @@ serde = { version = "1", features = ["derive"] }
 sqlparser = { version = "0.64", features = ["visitor", "derive-dialect"] }
 tauri = "2.13"
 tauri-build = "2.8"
+tauri-plugin-dialog = "2"
 thiserror = "2"
 tokio = "1"
 tracing = "0.1"

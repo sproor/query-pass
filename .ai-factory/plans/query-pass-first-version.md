@@ -91,6 +91,7 @@ Checked on 2026-12-22 against the published sources of the named versions. Rows 
 | `mysql_async` reads all remaining rows before it sends the next command or closes | `src/conn/mod.rs` `clean_dirty`, `src/queryable/query_result/mod.rs` `drop_result` | Stopping early needs `KILL QUERY` first (Tasks 17, 22) |
 | When a later result of a procedure is an error, `mysql_async` keeps it for the next call and `is_empty` already says that nothing is left | `src/queryable/query_result/mod.rs`; experiment | A change reads until the driver itself says that it is done, otherwise a failed procedure would look successful (Task 17) |
 | A connection of `mysql_async` that is dropped inside a runtime first reads the whole rest. Without a runtime it closes the socket at once | `src/conn/mod.rs` `disconnect`; experiment | A connection is cut on a plain thread (Tasks 17, 22) |
+| A server with `super_read_only` refuses `EXPLAIN DELETE` with error 1290 | experiment | The plan of a change is sent where the change itself could run (Task 18) |
 | `SELECT SLEEP(60)` alone gives 1 and no error after `KILL QUERY`. With a table behind it the error is 1317 | experiment | What the server says after a stop is the answer, not an assumption (Task 17) |
 | `START TRANSACTION READ ONLY` alone, and the driver's own read-only transaction option, let statements with an implicit commit run: `TRUNCATE`, `DROP`, `CREATE`, `ALTER`, `GRANT`. After `SET SESSION TRANSACTION READ ONLY` they fail with error 1792. `INTO OUTFILE`, `SET GLOBAL`, `SET PERSIST`, `FLUSH` and `GET_LOCK` pass in both cases | experiment | Both statements are sent (Task 22). The last five are stopped only by the allowlist and the login's rights |
 | A database given at connect time is refused with error 1044 when the rights come from an inactive role. `USE` after `SET ROLE ALL` works | experiment | The database is chosen after the roles (Task 15) |
@@ -358,25 +359,25 @@ Result: the app replaces a console client for daily work.
   - Verify: `cargo test -p query-pass-application --test manual_query`
   - Logging: `INFO` for prepared, confirmed, expired
 
-- [ ] **Task 19: Query window**
-  - Files: `ui/src/views/QueryView.vue`, `ui/src/components/{SqlEditor.vue,EditorTabs.vue,EnvironmentSwitch.vue,ProfilePicker.vue,ResultTable.vue}`, `ui/src/api/query.ts`, `src-tauri/src/commands/{editor.rs,export.rs}`
-  - Do: CodeMirror 6 with `@codemirror/lang-sql`, suggestions from the remembered structure of the chosen environment, tabs saved between runs, `Prod`/`Local` switch with clearly different colours, profile "Auto" by default. The result table draws only visible rows and shows everything as plain text. Copy cells or rows. Save the loaded rows as CSV through a system dialog, written by Rust. Cells that start with `=`, `+`, `-` or `@` are escaped in CSV so a spreadsheet does not run them as formulas; numbers are left as they are.
+- [x] **Task 19: Query window**
+  - Files: `ui/src/views/QueryView.vue`, `ui/src/components/{SqlEditor.vue,EditorTabs.vue,EnvironmentSwitch.vue,EnvironmentBadge.vue,ProfilePicker.vue,TargetLine.vue,ResultTable.vue}`, `ui/src/api/query.ts`, `src-tauri/src/commands/{editor.rs,export.rs}`
+  - Do: CodeMirror 6 with `@codemirror/lang-sql`, suggestions from the remembered structure of the chosen environment, tabs saved between runs, `Prod`/`Local` switch with clearly different colours, profile "Auto" by default. The result table draws only visible rows and shows everything as plain text. Copy cells or rows. Save the loaded rows as CSV through a system dialog, written by Rust. Cells that start with `=`, `+`, `-` or `@` are escaped in CSV so a spreadsheet does not run them as formulas; numbers are left as they are. The loaded rows stay in Rust: the window gets texts of at most 300 characters and asks for the rest, so a cell of 1 MB does not reach the table. Copying uses the clipboard of GTK from Rust; the Tauri plugin goes through X11 on GNOME Wayland. Next to every result stand the environment, the connection, the server, the database and the reason of the choice.
   - Result: a usable editor
   - Depends on: 16, 18
   - Tests: Vitest for tabs, the environment switch and the table; Rust tests for CSV with quotes, line breaks, `NULL` and formulas
   - Verify: `npm --prefix ui run tauri dev` against the disposable server (`--example serve`): run one of three statements by cursor, load more rows, copy, export and open the file
   - Logging: `DEBUG` for UI commands by name
 
-- [ ] **Task 20: Confirmation window and history**
+- [x] **Task 20: Confirmation window and history**
   - Files: `ui/src/components/{ConfirmChange.vue,ProfileMissing.vue,DatabaseChoice.vue}`, `ui/src/views/HistoryView.vue`, `src-tauri/src/commands/history.rs`
-  - Do: the confirmation shows environment, server, profile and the full SQL with scrolling. A missing `WHERE`, `DROP` and `TRUNCATE` get a red warning. Cancel has the initial focus. The history can be searched and a query opened in a new tab.
+  - Do: the confirmation shows environment, server, profile and the full SQL with scrolling. A missing `WHERE`, `DROP` and `TRUNCATE` get a red warning. Cancel has the initial focus, and Run is inactive for the first half second, so the second click of a double click confirms nothing. A lost connection shows "Result unknown" and nothing is repeated. The history can be searched and a query opened in a new tab.
   - Result: the write path is complete
   - Depends on: 18, 19
   - Tests: Vitest: the warning appears only when Rust sent it; Enter right after opening does not confirm; long SQL is fully reachable
   - Verify: on the disposable server (`--example serve`): `UPDATE` with and without `WHERE`, cancel, confirm, find both in the history
   - Logging: none in the UI beyond command names
 
-- [ ] **Task 21: Check of the user's path as a whole**
+- [x] **Task 21: Check of the user's path as a whole**
   - Files: `crates/testkit/tests/manual_flow.rs`
   - Do: use the real adapters and use cases against two disposable servers, one read-only, for each user row in "Supported combinations".
   - Result: phases 1 to 3 work together

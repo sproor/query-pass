@@ -6,7 +6,7 @@ use query_pass_domain::{
     ports::{Answer, ExecuteError, Page, RunId},
     profile::{Environment, ProfileId},
     result::{Row, Value},
-    statement::{Need, Right, Warning},
+    statement::{Need, Right, StatementError, Warning},
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -258,7 +258,7 @@ impl From<Prepared> for PreparedView {
                 confirmation: confirmation.into(),
             },
             Prepared::Refused(reason) => Self::Refused {
-                reason: reason.to_string(),
+                reason: explain(&reason),
             },
             Prepared::NoTarget(reason) => match reason {
                 NoTarget::ChooseDatabase(databases) => Self::ChooseDatabase { databases },
@@ -278,7 +278,7 @@ impl From<Prepared> for PreparedView {
                     }
                 }
                 NoTarget::PickProfile(reason) => Self::PickProfile {
-                    reason: reason.map(|reason| reason.to_string()),
+                    reason: reason.as_ref().map(explain),
                 },
                 NoTarget::ProfileGone => Self::Refused {
                     reason: "the picked connection is not there any more, pick another one"
@@ -287,6 +287,11 @@ impl From<Prepared> for PreparedView {
             },
         }
     }
+}
+
+/// The name of the parser tells the user nothing.
+fn explain(reason: &StatementError) -> String {
+    reason.to_string().replace("sql parser error: ", "")
 }
 
 fn need(need: &Need) -> String {
@@ -343,7 +348,7 @@ impl From<Confirmation> for ConfirmationView {
             target: confirmation.target.into(),
             sql: confirmation.sql,
             reason,
-            doubt: doubt.map(|doubt| doubt.to_string()),
+            doubt: doubt.as_ref().map(explain),
             warnings: warnings.collect(),
         }
     }

@@ -13,6 +13,12 @@ const COMMANDS: &[&str] = &[
     "close_result",
     "more_rows",
     "cell_text",
+    "load_tabs",
+    "save_tabs",
+    "editor_structure",
+    "copy_cells",
+    "save_csv",
+    "list_history",
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

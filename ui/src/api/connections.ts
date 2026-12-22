@@ -46,6 +46,12 @@ export interface CommandError {
   message: string
 }
 
+/** Rust writes errors in lower case, so that they can stand inside a longer text. */
+export function asSentence(text: string): string {
+  const end = /[.!?]$/.test(text) ? '' : '.'
+  return text.charAt(0).toUpperCase() + text.slice(1) + end
+}
+
 export function toCommandError(error: unknown): CommandError {
   if (typeof error === 'object' && error !== null && 'message' in error && 'kind' in error) {
     return error as CommandError
