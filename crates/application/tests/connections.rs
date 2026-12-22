@@ -2,152 +2,25 @@
 
 #![expect(clippy::unwrap_used, reason = "helpers of tests")]
 
-use std::{
-    collections::HashMap,
-    sync::{Mutex, MutexGuard},
-};
+mod common;
 
 use query_pass_application::connections::{
     Access, CheckError, Connections, DeleteError, SaveError, SaveRequest, overview,
 };
 use query_pass_domain::{
-    ports::{
-        Address, CatalogStore, ConnectError, ConnectionStore, RightsReader, SecretError,
-        SecretStore, StoreError, TunnelError, Tunnels,
-    },
-    profile::{
-        Connection, ConnectionError, ConnectionSettings, Environment, ProfileId, Secret, Tls,
-    },
-    schema::{Catalog, Column, Database, ServerInfo, Table, TableNames, View},
+    ports::{ConnectError, SecretError},
+    profile::{ConnectionError, ConnectionSettings, Environment, ProfileId, Secret, Tls},
+    schema::{Catalog, Database, ServerInfo, TableNames, View},
     statement::Right,
 };
 
-/// Everything outside the use cases. Each switch makes one part fail.
-#[derive(Default)]
-struct Outside {
-    connections: Vec<Connection>,
-    catalogs: HashMap<String, Catalog>,
-    passwords: HashMap<String, Secret>,
-    closed_tunnels: Vec<String>,
-    checked_with: Vec<Secret>,
-    /// What happened to passwords and settings, in this order.
-    steps: Vec<&'static str>,
-    server_is_down: bool,
-    disk_is_full: bool,
-    keyring_is_locked: bool,
-}
+use common::{Memory, column, disk_error, table};
 
-#[derive(Default)]
-struct Memory(Mutex<Outside>);
-
-impl Memory {
-    fn get(&self) -> MutexGuard<'_, Outside> {
-        self.0.lock().unwrap()
-    }
-}
-
-fn disk_error() -> StoreError {
-    StoreError {
-        operation: "save the connection",
-        reason: "the disk is full".to_owned(),
-    }
-}
-
-impl ConnectionStore for &Memory {
-    async fn connections(&self) -> Result<Vec<Connection>, StoreError> {
-        Ok(self.get().connections.clone())
-    }
-
-    async fn save_connection(&self, connection: &Connection) -> Result<(), StoreError> {
-        let mut outside = self.get();
-        if outside.disk_is_full {
-            return Err(disk_error());
-        }
-        outside.steps.push("settings saved");
-        outside
-            .connections
-            .retain(|known| known.id() != connection.id());
-        outside.connections.push(connection.clone());
-        Ok(())
-    }
-
-    async fn delete_connection(&self, id: &ProfileId) -> Result<(), StoreError> {
-        self.get().connections.retain(|known| known.id() != id);
-        Ok(())
-    }
-
-    async fn reorder_connections(&self, order: &[ProfileId]) -> Result<(), StoreError> {
-        let position = |c: &Connection| order.iter().position(|id| id == c.id());
-        self.get().connections.sort_by_key(position);
-        Ok(())
-    }
-}
-
-impl CatalogStore for &Memory {
-    async fn catalog(&self, id: &ProfileId) -> Result<Option<Catalog>, StoreError> {
-        Ok(self.get().catalogs.get(&id.0).cloned())
-    }
-
-    async fn save_catalog(&self, id: &ProfileId, catalog: &Catalog) -> Result<(), StoreError> {
-        self.get().catalogs.insert(id.0.clone(), catalog.clone());
-        Ok(())
-    }
-
-    async fn forget_catalog(&self, id: &ProfileId) -> Result<(), StoreError> {
-        self.get().catalogs.remove(&id.0);
-        Ok(())
-    }
-}
-
-impl SecretStore for &Memory {
-    async fn password(&self, id: &ProfileId) -> Result<Option<Secret>, SecretError> {
-        Ok(self.get().passwords.get(&id.0).cloned())
-    }
-
-    async fn save_password(&self, id: &ProfileId, password: &Secret) -> Result<(), SecretError> {
-        let mut outside = self.get();
-        if outside.keyring_is_locked {
-            return Err(SecretError::Locked);
-        }
-        outside.steps.push("password saved");
-        outside.passwords.insert(id.0.clone(), password.clone());
-        Ok(())
-    }
-
-    async fn delete_password(&self, id: &ProfileId) -> Result<(), SecretError> {
-        let mut outside = self.get();
-        if outside.keyring_is_locked {
-            return Err(SecretError::Locked);
-        }
-        outside.steps.push("password deleted");
-        outside.passwords.remove(&id.0);
-        Ok(())
-    }
-}
-
-impl RightsReader for &Memory {
-    async fn read_rights(
-        &self,
-        _connection: &Connection,
-        password: &Secret,
-    ) -> Result<Catalog, ConnectError> {
-        let mut outside = self.get();
-        outside.checked_with.push(password.clone());
-        if outside.server_is_down {
-            return Err(ConnectError::TooSlow);
-        }
-        Ok(catalog())
-    }
-}
-
-impl Tunnels for &Memory {
-    async fn address_for(&self, _connection: &Connection) -> Result<Address, TunnelError> {
-        Err(TunnelError::TooSlow)
-    }
-
-    async fn close(&self, id: &ProfileId) {
-        self.get().closed_tunnels.push(id.0.clone());
-    }
+/// Every check of a connection finds [`catalog`].
+fn memory() -> Memory {
+    let memory = Memory::default();
+    memory.get().server = Some(catalog());
+    memory
 }
 
 type InMemory<'a> = Connections<&'a Memory, &'a Memory, &'a Memory, &'a Memory>;
@@ -158,25 +31,6 @@ fn use_cases(memory: &Memory) -> InMemory<'_> {
         secrets: memory,
         rights: memory,
         tunnels: memory,
-    }
-}
-
-fn column(name: &str, rights: &[Right]) -> Column {
-    Column {
-        name: name.to_owned(),
-        invisible: false,
-        generated: None,
-        rights: rights.iter().copied().collect(),
-    }
-}
-
-fn table(name: &str, columns: Vec<Column>, rights: &[Right]) -> Table {
-    Table {
-        name: name.to_owned(),
-        view: None,
-        rights: rights.iter().copied().collect(),
-        has_hidden_columns: false,
-        columns,
     }
 }
 
@@ -249,7 +103,7 @@ fn id(id: &str) -> ProfileId {
 
 #[tokio::test]
 async fn a_checked_connection_is_saved_with_its_structure() {
-    let memory = Memory::default();
+    let memory = memory();
     let use_cases = use_cases(&memory);
 
     let saved = use_cases.save(request("a", Some("one"))).await.unwrap();
@@ -265,7 +119,7 @@ async fn a_checked_connection_is_saved_with_its_structure() {
 
 #[tokio::test]
 async fn nothing_is_saved_when_the_check_fails() {
-    let memory = Memory::default();
+    let memory = memory();
     memory.get().server_is_down = true;
     let use_cases = use_cases(&memory);
 
@@ -278,7 +132,7 @@ async fn nothing_is_saved_when_the_check_fails() {
 
 #[tokio::test]
 async fn the_user_can_save_without_a_check() {
-    let memory = Memory::default();
+    let memory = memory();
     let use_cases = use_cases(&memory);
     use_cases.save(request("a", Some("one"))).await.unwrap();
     memory.get().server_is_down = true;
@@ -298,7 +152,7 @@ async fn the_user_can_save_without_a_check() {
 
 #[tokio::test]
 async fn an_unsafe_local_connection_is_refused_before_anything_else() {
-    let memory = Memory::default();
+    let memory = memory();
     let mut request = request("a", Some("one"));
     request.settings.environment = Environment::Local;
     request.without_check = true;
@@ -314,7 +168,7 @@ async fn an_unsafe_local_connection_is_refused_before_anything_else() {
 
 #[tokio::test]
 async fn a_change_without_a_password_uses_the_saved_one() {
-    let memory = Memory::default();
+    let memory = memory();
     let use_cases = use_cases(&memory);
     assert_eq!(
         use_cases.save(request("a", None)).await,
@@ -330,7 +184,7 @@ async fn a_change_without_a_password_uses_the_saved_one() {
 
 #[tokio::test]
 async fn the_password_is_removed_when_the_settings_cannot_be_saved() {
-    let memory = Memory::default();
+    let memory = memory();
     memory.get().disk_is_full = true;
 
     let refused = use_cases(&memory).save(request("a", Some("one"))).await;
@@ -342,7 +196,7 @@ async fn the_password_is_removed_when_the_settings_cannot_be_saved() {
 
 #[tokio::test]
 async fn the_old_password_comes_back_when_a_change_cannot_be_saved() {
-    let memory = Memory::default();
+    let memory = memory();
     let use_cases = use_cases(&memory);
     use_cases.save(request("a", Some("one"))).await.unwrap();
     memory.get().disk_is_full = true;
@@ -354,7 +208,7 @@ async fn the_old_password_comes_back_when_a_change_cannot_be_saved() {
 
 #[tokio::test]
 async fn a_locked_keyring_saves_and_deletes_nothing() {
-    let memory = Memory::default();
+    let memory = memory();
     let use_cases = use_cases(&memory);
     use_cases.save(request("a", Some("one"))).await.unwrap();
     memory.get().keyring_is_locked = true;
@@ -369,7 +223,7 @@ async fn a_locked_keyring_saves_and_deletes_nothing() {
 
 #[tokio::test]
 async fn deleting_removes_the_password_and_closes_the_tunnel() {
-    let memory = Memory::default();
+    let memory = memory();
     let use_cases = use_cases(&memory);
     use_cases.save(request("a", Some("one"))).await.unwrap();
 
@@ -382,7 +236,7 @@ async fn deleting_removes_the_password_and_closes_the_tunnel() {
 
 #[tokio::test]
 async fn a_repeated_check_keeps_the_old_structure_on_failure() {
-    let memory = Memory::default();
+    let memory = memory();
     let use_cases = use_cases(&memory);
     assert_eq!(use_cases.check(&id("a")).await, Err(CheckError::Deleted));
     use_cases.save(request("a", Some("one"))).await.unwrap();
@@ -399,7 +253,7 @@ async fn a_repeated_check_keeps_the_old_structure_on_failure() {
 
 #[tokio::test]
 async fn the_order_of_the_list_can_be_changed() {
-    let memory = Memory::default();
+    let memory = memory();
     let use_cases = use_cases(&memory);
     for name in ["a", "b"] {
         use_cases.save(request(name, Some("one"))).await.unwrap();

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use sqlparser::tokenizer::{Token, TokenWithSpan, Whitespace, Word};
 
-use super::parse::Source;
+use super::{error::StatementError, parse::Source};
 
 /// The text cannot be split into tokens, for example because a quote is open.
 #[derive(Debug)]
@@ -44,6 +44,23 @@ pub fn statement_at(text: &str, cursor: usize, selection: Option<Range<usize>>) 
         .find(|piece| piece.statement.start <= cursor && cursor <= piece.area_end);
     let found = under_cursor.or(before.last()).or(pieces.first())?;
     text.get(found.statement.clone())
+}
+
+/// The only statement of the text, without its semicolon and without what stands behind it.
+///
+/// Must be asked again right before a text is sent outside the prepared protocol: the server runs
+/// every statement in it.
+pub fn single_statement(text: &str) -> Result<&str, StatementError> {
+    match pieces(text).as_deref() {
+        Ok([]) => Err(StatementError::Empty),
+        Ok([piece]) => {
+            let statement = text.get(piece.statement.clone()).unwrap_or_default();
+            Ok(statement.strip_suffix(';').unwrap_or(statement).trim())
+        }
+        Ok(_) => Err(StatementError::SeveralStatements),
+        Err(NotSplit) if text.contains(';') => Err(StatementError::SeveralStatements),
+        Err(NotSplit) => Ok(text.trim()),
+    }
 }
 
 /// Every statement of the text. Code in an executable comment counts as well.

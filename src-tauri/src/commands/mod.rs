@@ -1,6 +1,7 @@
 //! What the windows can ask for. Each command converts its arguments and calls one use case.
 
 pub mod connections;
+pub mod query;
 
 use std::fmt;
 

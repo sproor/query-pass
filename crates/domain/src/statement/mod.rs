@@ -25,7 +25,7 @@ pub use functions::ALLOWED_FUNCTIONS;
 pub(crate) use functions::{is_allowed as is_allowed_function, plain_name};
 pub use kind::{StatementKind, classify};
 pub use read::ReadStatement;
-pub use split::statement_at;
+pub use split::{single_statement, statement_at};
 pub use write::{Change, Need, Right, Warning};
 
 /// A table as it is written in a statement.

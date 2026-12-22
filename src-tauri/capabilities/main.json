@@ -8,6 +8,13 @@
     "allow-save-connection",
     "allow-check-connection",
     "allow-delete-connection",
-    "allow-reorder-connections"
+    "allow-reorder-connections",
+    "allow-prepare-query",
+    "allow-confirm-query",
+    "allow-reject-query",
+    "allow-stop-query",
+    "allow-close-result",
+    "allow-more-rows",
+    "allow-cell-text"
   ]
 }

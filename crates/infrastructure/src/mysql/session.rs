@@ -10,6 +10,9 @@ use tokio::time::timeout;
 use super::{MySql, tls};
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(15);
+/// A lost network is noticed this way while a long statement runs.
+const KEEPALIVE: Duration = Duration::from_secs(30);
+const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 const ACCESS_DENIED: u16 = 1045;
 /// With these modes the server reads quotes, names or operators differently than the parser that
 /// has checked the statement.
@@ -32,9 +35,20 @@ pub struct Session {
 impl Session {
     pub async fn close(self) {
         // The work is done, and the server closes its side in any case.
-        if let Err(error) = self.conn.disconnect().await {
-            let error = connect_error(&error);
-            tracing::debug!(%error, "connection was not closed cleanly");
+        if !matches!(
+            timeout(CLOSE_LIMIT, self.conn.disconnect()).await,
+            Ok(Ok(()))
+        ) {
+            tracing::debug!("connection was not closed cleanly");
+        }
+    }
+
+    /// Closes the socket at once. The usual way first downloads the rest of an open result.
+    pub fn cut(self) {
+        // The driver says goodbye from a task. On a thread without a runtime it cannot.
+        let cut = std::thread::Builder::new().spawn(move || drop(self));
+        if let Err(error) = cut {
+            tracing::warn!(%error, "connection was not cut");
         }
     }
 }
@@ -57,6 +71,7 @@ impl<T: Tunnels + Sync> MySql<T> {
                 .user(Some(settings.user.clone()))
                 .pass(Some(password.reveal()))
                 .ssl_opts(tls::options(settings))
+                .tcp_keepalive(Some(KEEPALIVE))
                 // Otherwise the driver asks the server for its socket and moves to a server with
                 // that socket on this computer. Through a tunnel that is another server.
                 .prefer_socket(false);

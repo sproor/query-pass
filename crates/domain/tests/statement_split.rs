@@ -1,6 +1,6 @@
 //! Which statement the editor runs.
 
-use query_pass_domain::statement::statement_at;
+use query_pass_domain::statement::{StatementError, single_statement, statement_at};
 
 /// The text with `|` at the cursor.
 fn under_cursor(marked: &str) -> Option<String> {
@@ -131,4 +131,31 @@ fn a_comment_behind_a_statement_belongs_to_it() {
         under_cursor("SELECT 1; -- this\nDELETE FROM| users;").as_deref(),
         Some("DELETE FROM users;")
     );
+}
+
+#[test]
+fn a_text_with_one_statement_gives_exactly_that_statement() {
+    for (text, statement) in [
+        ("DELETE FROM users", "DELETE FROM users"),
+        (" DELETE FROM users ; ", "DELETE FROM users"),
+        ("DELETE FROM users; -- all of them", "DELETE FROM users"),
+        ("-- note\nSELECT ';'", "-- note\nSELECT ';'"),
+        ("SELECT 'open", "SELECT 'open"),
+    ] {
+        assert_eq!(single_statement(text), Ok(statement), "{text}");
+    }
+}
+
+#[test]
+fn a_text_with_several_statements_gives_none() {
+    for text in [
+        "SELECT 1; DELETE FROM users",
+        "SELECT 1;\nDELETE FROM users;",
+        "SELECT 1 /*!; DELETE FROM users */",
+        "SELECT 'open; DELETE FROM users",
+    ] {
+        let refused = single_statement(text);
+        assert_eq!(refused, Err(StatementError::SeveralStatements), "{text}");
+    }
+    assert_eq!(single_statement(" -- nothing"), Err(StatementError::Empty));
 }

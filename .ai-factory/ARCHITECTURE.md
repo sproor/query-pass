@@ -30,7 +30,8 @@ query-pass/
 │   ├── application/              # Use cases
 │   │   └── src/
 │   │       ├── connections/      # Add, edit, re-check grants
-│   │       ├── manual_query.rs   # The user's own queries, write confirmation
+│   │       ├── manual_query/     # The user's own queries, confirmation, loaded rows
+│   │       ├── structure.rs      # Names for the suggestions of the editor
 │   │       ├── agent_query.rs    # Agent queries: approval, limits, masking, log
 │   │       └── activity_log.rs   # Browse and expire entries
 │   ├── infrastructure/           # Adapters for the domain's ports

@@ -16,8 +16,7 @@ use super::{
     error::{Effect, StatementError},
     functions,
     parse::{Source, on_large_stack},
-    split::{self, NotSplit},
-    tokens,
+    split, tokens,
     write::{self, Change, Need, Right, Warning},
 };
 
@@ -75,10 +74,8 @@ pub fn classify(sql: &str) -> StatementKind {
 fn read(sql: &str) -> StatementKind {
     // Counted before anything else: a confirmed statement is sent as text, and then the server
     // runs everything in it, whatever the parser makes of it.
-    match split::pieces(sql) {
-        Ok(pieces) if pieces.len() > 1 => return several(),
-        Err(NotSplit) if sql.contains(';') => return several(),
-        _ => {}
+    if split::single_statement(sql) == Err(StatementError::SeveralStatements) {
+        return several();
     }
 
     let source = match Source::read(sql) {

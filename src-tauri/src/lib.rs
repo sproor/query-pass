@@ -42,6 +42,13 @@ fn start() -> Result<i32, Box<dyn std::error::Error>> {
             commands::connections::check_connection,
             commands::connections::delete_connection,
             commands::connections::reorder_connections,
+            commands::query::prepare_query,
+            commands::query::confirm_query,
+            commands::query::reject_query,
+            commands::query::stop_query,
+            commands::query::close_result,
+            commands::query::more_rows,
+            commands::query::cell_text,
         ])
         .build(tauri::generate_context!())?;
     Ok(app.run_return(|app, event| {

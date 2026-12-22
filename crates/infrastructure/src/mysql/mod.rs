@@ -1,13 +1,17 @@
 //! Access to MySQL servers.
 
+mod cancel;
 mod grants;
 mod rights;
 mod session;
 mod tls;
+mod user_executor;
+mod values;
 
 use std::fs;
 
 pub use session::Session;
+pub use user_executor::UserQueries;
 
 /// Opens a new connection for every use: a variable, a temporary table or a role of one query
 /// cannot reach the next.

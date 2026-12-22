@@ -6,6 +6,13 @@ const COMMANDS: &[&str] = &[
     "check_connection",
     "delete_connection",
     "reorder_connections",
+    "prepare_query",
+    "confirm_query",
+    "reject_query",
+    "stop_query",
+    "close_result",
+    "more_rows",
+    "cell_text",
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
