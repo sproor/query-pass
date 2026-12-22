@@ -276,6 +276,22 @@ test('loads more rows until there are none', async () => {
   expect(view.text()).not.toContain('Load 1,000 more')
 })
 
+test('a result that was closed never looks complete', async () => {
+  await show()
+  prepared({ kind: 'finished', result: finished(rows(1000, true)) })
+  await click('Run on Prod')
+  answers.more_rows = () => {
+    throw { kind: 'other', message: 'this result is closed' }
+  }
+  await click('Load 1,000 more')
+  answers.save_csv = () => '/home/user/result.csv'
+  await click('Save as CSV')
+
+  expect(view.text()).toContain('Saved to')
+  expect(view.text()).toContain('First 1,000 rows')
+  expect(view.text()).not.toContain('Load 1,000 more')
+})
+
 test('says what is missing and offers to pick a connection', async () => {
   await show()
   prepared({
@@ -326,4 +342,139 @@ test('a check that ends late does not repeat another statement', async () => {
   expect(sent('prepare_query')).toHaveLength(before)
   expect(sent('close_result')).toHaveLength(0)
   expect(view.find('dialog').exists()).toBe(false)
+})
+
+const unknown = { kind: 'unknownTables', tables: ['new_table'], unchecked: [] } as Prepared
+const which: Prepared = { kind: 'chooseDatabase', databases: ['app_db', 'other_db'] }
+
+function requests() {
+  return sent('prepare_query').map(({ request }) => {
+    const { text, environment, database } = request as Args
+    return [text, environment, database]
+  })
+}
+
+async function type(text: string) {
+  await view.find('textarea').setValue(text)
+  await flushPromises()
+}
+
+test('a database chosen for one statement is never used for the next one', async () => {
+  await show()
+  prepared(which)
+  await click('Run on Prod')
+  prepared({ kind: 'finished', result: finished(rows(1)) })
+  await view.find('form').trigger('submit')
+  await flushPromises()
+
+  await type('SELECT * FROM new_table')
+  prepared(unknown)
+  await click('Run on Prod')
+  await click('Check Prod connections again')
+  await view.find('.choices button').trigger('click')
+  await flushPromises()
+
+  expect(requests()).toEqual([
+    ['SELECT 1', 'prod', null],
+    ['SELECT 1', 'prod', 'app_db'],
+    ['SELECT * FROM new_table', 'prod', null],
+    ['SELECT * FROM new_table', 'prod', null],
+    ['SELECT * FROM new_table', 'prod', null],
+  ])
+})
+
+test('the database stays when the same statement needs a connection as well', async () => {
+  await show()
+  prepared(which)
+  await click('Run on Prod')
+  prepared(unknown)
+  await view.find('form').trigger('submit')
+  await flushPromises()
+  await view.find('.choices button').trigger('click')
+  await flushPromises()
+
+  expect(requests().at(-1)).toEqual(['SELECT 1', 'prod', 'app_db'])
+})
+
+test('a question goes away with the statement or the place it was about', async () => {
+  await show()
+  for (const question of [which, unknown]) {
+    for (const change of [
+      () => type(`SELECT ${Math.random()}`),
+      () => view.find('input[value=local]').setValue(true),
+      () => view.find('select[name=profile]').setValue('a'),
+    ]) {
+      await view.find('input[value=prod]').setValue(true)
+      await flushPromises()
+      prepared(question)
+      await click('Run on Prod')
+      expect(view.text()).not.toContain('Results appear here')
+
+      await change()
+      await flushPromises()
+
+      expect(view.text()).toContain('Results appear here')
+    }
+  }
+})
+
+test('a statement that was changed while the app looked at it gets no question', async () => {
+  await show()
+  let answer: (value: Prepared) => void = () => {}
+  answers.prepare_query = () => new Promise<Prepared>((resolve) => (answer = resolve))
+  await click('Run on Prod')
+  await type('SELECT 2')
+  answer(which)
+  await flushPromises()
+
+  expect(view.find('select[name=database]').exists()).toBe(false)
+  expect(view.text()).toContain('was changed meanwhile')
+})
+
+test('an edit during a check of the connections stops the repetition', async () => {
+  await show()
+  let end: (value: unknown) => void = () => {}
+  answers.check_connection = () => new Promise((resolve) => (end = resolve))
+  prepared(unknown)
+  await click('Run on Prod')
+  await click('Check Prod connections again')
+  await type('SELECT 2')
+  end({ serverVersion: '8', serverIsReadOnly: false, tables: [] })
+  await flushPromises()
+
+  expect(sent('prepare_query')).toHaveLength(1)
+})
+
+test('a confirmation waits until its view is shown', async () => {
+  await show()
+  let answer: (value: Prepared) => void = () => {}
+  answers.prepare_query = () => new Promise<Prepared>((resolve) => (answer = resolve))
+  await click('Run on Prod')
+  await view.setProps({ visible: false })
+  answer(confirm)
+  await flushPromises()
+  // A modal dialog would lock the whole window, and nobody would see it.
+  expect(view.find('dialog').exists()).toBe(false)
+
+  await view.setProps({ visible: true })
+  await flushPromises()
+
+  expect(view.find('dialog').text()).toContain('DELETE FROM users')
+  expect(sent('reject_query')).toEqual([])
+})
+
+test('tabs that could not be read are not replaced by an empty one', async () => {
+  vi.useFakeTimers()
+  answers.load_tabs = () => {
+    throw { kind: 'other', message: 'the storage failed' }
+  }
+  await show()
+  await view.find('[aria-label="New query"]').trigger('click')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(view.text()).toContain('the storage failed')
+  expect(sent('save_tabs')).toEqual([])
+
+  await view.findAll('textarea').at(-1)!.setValue('SELECT 3')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(sent('save_tabs')).toHaveLength(1)
 })

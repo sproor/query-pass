@@ -59,6 +59,12 @@ type Panel =
   | { kind: 'refused'; reason: string }
   | { kind: 'finished'; run: string; result: Finished }
 
+interface Asked {
+  text: string
+  environment: Environment
+  profile: string
+}
+
 interface Tab {
   key: number
   title: string
@@ -66,9 +72,15 @@ interface Tab {
   panel: Panel
   /** The last one, to repeat it with an answer of the user. */
   request: QueryRequest | null
+  /** What the user saw when they ran it. A question about anything else is not theirs. */
+  asked: Asked | null
+  /** The last answer of the user, only to offer it first the next time. */
+  lastDatabase: string | null
   /** Rows are many, so Vue does not look into them. */
   rows: Cell[][]
   hasMore: boolean
+  /** The server gives no more rows, although there are some. */
+  isClosed: boolean
   loadingMore: boolean
   message: string
 }
@@ -100,8 +112,11 @@ function add(title: string, text: string): Tab {
     text,
     panel: { kind: 'empty' },
     request: null,
+    asked: null,
+    lastDatabase: null,
     rows: [],
     hasMore: false,
+    isClosed: false,
     loadingMore: false,
     message: '',
   })
@@ -140,6 +155,7 @@ function leave(tab: Tab) {
   if (panel.kind === 'confirm') quietly(rejectQuery(panel.confirmation.id))
   tab.rows = []
   tab.hasMore = false
+  tab.isClosed = false
   tab.message = ''
 }
 
@@ -148,16 +164,23 @@ function quietly(work: Promise<unknown>) {
   work.catch((failure: unknown) => (error.value = toCommandError(failure).message))
 }
 
+/** What the storage holds, as far as this view knows. */
+let stored = ''
+const state = () => tabs.value.map(({ title, text }) => ({ title, text }))
+let isUnread = false
+
 onMounted(async () => {
   try {
     const saved = await loadTabs()
     for (const { title, text } of saved.tabs) add(title, text)
     active.value = tabs.value[saved.active]?.key ?? 0
   } catch (failure) {
+    isUnread = true
     error.value = toCommandError(failure).message
   }
   if (tabs.value.length === 0) open('')
   if (!tab.value) active.value = tabs.value[0]!.key
+  stored = JSON.stringify([state(), active.value])
   loaded.value = true
 })
 
@@ -167,8 +190,12 @@ watch(active, async (key) => {
 })
 
 let saving: ReturnType<typeof setTimeout> | undefined
-watch([() => tabs.value.map(({ title, text }) => ({ title, text })), active], ([saved]) => {
-  if (!loaded.value) return
+watch([state, active], ([saved]) => {
+  const now = JSON.stringify([saved, active.value])
+  if (!loaded.value || now === stored) return
+  // The tabs of the user are still in the storage. Empty ones must not replace them.
+  if (isUnread && saved.every(({ text }) => text.trim() === '')) return
+  stored = now
   clearTimeout(saving)
   const index = tabs.value.findIndex((tab) => tab.key === active.value)
   saving = setTimeout(() => quietly(saveTabs({ tabs: saved, active: Math.max(0, index) })), 300)
@@ -223,6 +250,7 @@ function run() {
   const editor = editors.get(active.value)
   if (!current || !editor || current.panel.kind === 'running') return
   const { text, cursor, selection } = editor.current()
+  current.asked = { text, environment: environment.value, profile: profile.value }
   return ask(current, {
     run: '',
     text,
@@ -251,20 +279,40 @@ function waitsFor(tab: Tab, run: string) {
   return tab.panel.kind === 'running' && tab.panel.run === run && tabs.value.includes(tab)
 }
 
+/** Whether the user still sees what they have run. */
+function isCurrent({ asked, text }: Tab) {
+  return (
+    asked?.text === text &&
+    asked.environment === environment.value &&
+    asked.profile === profile.value
+  )
+}
+
+// The answer would run something else than the user sees.
+watch([() => tabs.value.map(({ text }) => text), environment, profile], () => {
+  for (const tab of tabs.value) {
+    const isAsking = ['chooseDatabase', 'noConnection'].includes(tab.panel.kind)
+    if (isAsking && !isCurrent(tab)) cancel(tab)
+  }
+})
+
 async function ask(tab: Tab, request: QueryRequest) {
   const run = start(tab)
-  // The last database stays there as a suggestion for the next question.
-  const database = request.database ?? tab.request?.database ?? null
-  tab.request = { ...request, run, database }
+  tab.request = { ...request, run }
+  tab.lastDatabase = request.database ?? tab.lastDatabase
   try {
     const prepared = await prepareQuery({ ...request, run })
     if (!waitsFor(tab, run)) {
       if (prepared.kind === 'confirm') quietly(rejectQuery(prepared.confirmation.id))
       return
     }
+    if (prepared.kind === 'finished') return show(tab, run, prepared.result)
+    if (prepared.kind !== 'refused' && prepared.kind !== 'confirm' && !isCurrent(tab)) {
+      const reason = 'the statement or its connection was changed meanwhile: run it again'
+      tab.panel = { kind: 'refused', reason }
+      return
+    }
     switch (prepared.kind) {
-      case 'finished':
-        return show(tab, run, prepared.result)
       case 'unknownTables':
       case 'notCovered':
       case 'pickProfile':
@@ -322,7 +370,7 @@ async function more(tab: Tab, run: string) {
   } catch (failure) {
     if (isShown()) {
       tab.message = toCommandError(failure).message
-      tab.hasMore = false
+      tab.isClosed = true
     }
   }
   tab.loadingMore = false
@@ -438,7 +486,7 @@ const editorRef = (key: number) => (editor: unknown) => {
         v-else-if="tab.panel.kind === 'chooseDatabase'"
         :key="tab.key"
         :databases="tab.panel.databases"
-        :last="tab.request?.database ?? null"
+        :last="tab.lastDatabase"
         @choose="again(tab, { database: $event })"
       />
       <ProfileMissing
@@ -451,19 +499,22 @@ const editorRef = (key: number) => (editor: unknown) => {
         @recheck="recheck(tab)"
         @open-connections="emit('openConnections')"
       />
-      <ConfirmChange
-        v-else-if="tab.panel.kind === 'confirm'"
-        :key="tab.panel.confirmation.id"
-        :confirmation="tab.panel.confirmation"
-        @confirm="confirm(tab, tab.panel.confirmation)"
-        @cancel="cancel(tab)"
-      />
+      <template v-else-if="tab.panel.kind === 'confirm'">
+        <!-- Behind another view nobody would see it, and it would still lock the window. -->
+        <ConfirmChange
+          v-if="visible"
+          :key="tab.panel.confirmation.id"
+          :confirmation="tab.panel.confirmation"
+          @confirm="confirm(tab, tab.panel.confirmation)"
+          @cancel="cancel(tab)"
+        />
+      </template>
       <template v-else>
         <div class="summary" role="status">
           <template v-if="tab.panel.result.outcome.kind === 'rows'">
             <strong>{{ rowCount(tab) }}</strong>
             <button
-              v-if="tab.hasMore"
+              v-if="tab.hasMore && !tab.isClosed"
               :disabled="tab.loadingMore"
               @click="more(tab, tab.panel.run)"
             >

@@ -69,16 +69,19 @@ async function openQuery(sql: string) {
       :visible="shown === 'query'"
       @open-connections="shown = 'connections'"
     />
-    <div v-if="shown !== 'query'" class="page">
-      <HistoryView v-if="shown === 'history'" @open="openQuery" />
-      <ConnectionsView v-else-if="shown === 'connections'" />
-      <ActivityLogView v-else-if="shown === 'agents'" />
-      <MaskingView
-        v-else
-        :off-for="offFor"
-        @turn-off="turn(turnMaskingOff)"
-        @turn-on="turn(turnMaskingOn)"
-      />
+    <div v-show="shown !== 'query'" class="page">
+      <!-- What the user has entered there but not saved must not disappear. -->
+      <KeepAlive :include="['ConnectionsView', 'MaskingView']">
+        <HistoryView v-if="shown === 'history'" @open="openQuery" />
+        <ConnectionsView v-else-if="shown === 'connections'" />
+        <ActivityLogView v-else-if="shown === 'agents'" />
+        <MaskingView
+          v-else-if="shown === 'masking'"
+          :off-for="offFor"
+          @turn-off="turn(turnMaskingOff)"
+          @turn-on="turn(turnMaskingOn)"
+        />
+      </KeepAlive>
     </div>
   </div>
 </template>

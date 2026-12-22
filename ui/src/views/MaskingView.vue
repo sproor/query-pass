@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, ref, watch } from 'vue'
 
 import { asSentence, toCommandError } from '../api/connections'
 import {
@@ -54,6 +54,12 @@ async function load() {
   }
 }
 void load()
+// The view is kept, together with rules that are not saved yet.
+onActivated(() => {
+  if (saved.value === '') return
+  isAsking.value = false
+  void (isChanged.value ? preview() : load())
+})
 
 let asked = 0
 let waiting: ReturnType<typeof setTimeout> | undefined
@@ -80,9 +86,11 @@ watch(
 )
 
 async function save() {
+  // A rule can be added while the others are being saved.
+  const sent = JSON.stringify(form.value)
   try {
-    await saveMasking(form.value)
-    saved.value = JSON.stringify(form.value)
+    await saveMasking(JSON.parse(sent))
+    saved.value = sent
     message.value = 'Saved. The next answer to an agent follows these rules.'
     error.value = ''
   } catch (failure) {

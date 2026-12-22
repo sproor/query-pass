@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 
 import {
   EXPOSED,
@@ -27,6 +27,10 @@ const selected = computed(() => connections.value.find((c) => c.settings.id === 
 const edited = computed(() => connections.value.find((c) => c.settings.id === editedId.value))
 
 onMounted(() => run(async () => {}))
+// The view is kept. Meanwhile an agent or the query screen can have read the rights again.
+onActivated(() => {
+  if (loaded.value && !busy.value) void run(async () => {})
+})
 
 /** Does the work, shows its error and reads the list again. */
 async function run(work: () => Promise<unknown>) {

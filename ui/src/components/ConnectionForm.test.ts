@@ -141,3 +141,18 @@ test('an existing connection keeps its encryption and gets the warning', () => {
   expect(form.find<HTMLSelectElement>('[name=tls]').element.value).toBe('off')
   expect(form.find('.warning').exists()).toBe(true)
 })
+
+test('nothing can be changed while the connection is checked', async () => {
+  const form = mount(ConnectionForm, { props: { settings: saved } })
+  let end: () => void = () => {}
+  mockIPC(() => new Promise<void>((resolve) => (end = resolve)))
+  const isLocked = () => form.find('fieldset').element.disabled
+  expect(isLocked()).toBe(false)
+  await submit(form)
+
+  expect(isLocked()).toBe(true)
+  expect(form.find('fieldset [name=availableToAgents]').exists()).toBe(true)
+  end()
+  await flushPromises()
+  expect(isLocked()).toBe(false)
+})
