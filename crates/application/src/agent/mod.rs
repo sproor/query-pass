@@ -29,7 +29,7 @@ use query_pass_domain::{
         SettingsStore, StoreError, Tunnels,
     },
     profile::{Environment, ProfileId},
-    statement::{ApprovalRequest, ClearanceError, ClearedRead, ReadStatement},
+    statement::{Approval, ApprovalRequest, ClearanceError, ClearedRead, ReadStatement},
 };
 
 use crate::{connections::Connections, masking_settings::MaskingState};
@@ -42,6 +42,8 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 /// An unknown table can be a new one, but an agent must not keep the servers busy with guesses.
 const RECHECK_PAUSE: Duration = Duration::from_secs(5 * 60);
 const RECHECK_LIMIT: Duration = Duration::from_secs(20);
+/// How long the user is not asked about a query again after refusing it.
+const REFUSAL_LASTS: Duration = Duration::from_secs(10 * 60);
 /// Agents choose their names themselves.
 const MAX_AGENT_NAME: usize = 100;
 
@@ -63,6 +65,8 @@ pub struct AgentQueries<S, K, R, T, E, A, C> {
     masking: Arc<MaskingState>,
     /// When the rights were read again because of an unknown table.
     last_recheck: Mutex<Option<SystemTime>>,
+    /// Statements that the user has refused lately. Only `Prod` asks, so all belong to it.
+    refusals: Mutex<Vec<(SystemTime, String)>>,
     /// Requests without an answer.
     running: AtomicUsize,
 }
@@ -106,6 +110,7 @@ where
             clock,
             masking,
             last_recheck: Mutex::default(),
+            refusals: Mutex::default(),
             running: AtomicUsize::new(0),
         }
     }
@@ -313,6 +318,13 @@ where
             let cleared = cleared.map_err(not_cleared)?;
             return Ok((cleared, is_unmasked));
         }
+        if self.was_refused(statement.sql()) {
+            tracing::info!(entry = id.0, "the user has refused this query already");
+            let text = "The user has refused this query a short time ago, so it was not shown \
+                        again. Do not repeat it, also not in other words. Ask the user how to go on.";
+            return Err(Reply::refused(AgentOutcome::Refused, text)
+                .with_note("you refused the same query less than 10 minutes ago"));
+        }
 
         let question = ApprovalQuestion {
             agent: entry.agent.clone(),
@@ -323,6 +335,9 @@ where
         };
         let approval = self.approvals.ask(id, &question).await;
         tracing::info!(entry = id.0, ?approval, "approval answered");
+        if approval == Approval::Refused {
+            self.remember_refusal(statement.sql());
+        }
         let cleared = ClearedRead::after_approval(question.request, approval);
         let cleared = cleared.map_err(not_cleared)?;
 
@@ -339,6 +354,22 @@ where
                  again.",
             )),
         }
+    }
+
+    /// The name of an agent proves nothing, so a refusal counts for all of them.
+    fn was_refused(&self, sql: &str) -> bool {
+        let now = self.clock.now();
+        let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        refusals.retain(|(at, _)| {
+            let passed = now.duration_since(*at);
+            passed.is_ok_and(|passed| passed < REFUSAL_LASTS)
+        });
+        refusals.iter().any(|(_, refused)| refused == sql.trim())
+    }
+
+    fn remember_refusal(&self, sql: &str) {
+        let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        refusals.push((self.clock.now(), sql.trim().to_owned()));
     }
 
     async fn run(&self, cleared: &ClearedRead) -> Result<ReadRows, Reply> {

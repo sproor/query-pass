@@ -868,3 +868,63 @@ async fn the_user_sees_what_each_rule_does_to_the_real_columns() {
         Default::default()
     );
 }
+
+#[tokio::test]
+async fn a_refused_query_is_not_shown_again_for_ten_minutes() {
+    let memory = memory();
+    let world = world(&memory);
+    let queries = world.queries();
+    let ask = async |agent: u64, environment, sql: &str| {
+        let request = AgentRequest {
+            agent: format!("agent {agent}"),
+            id: AgentId(agent),
+            environment,
+            question: Question::Query {
+                sql: sql.to_owned(),
+            },
+        };
+        queries.handle(request, pending()).await
+    };
+    let set = |approval| *world.desk.approval.lock().unwrap() = Some(approval);
+    let questions = || world.desk.questions.lock().unwrap().len();
+    let ran = || world.server.received.lock().unwrap().len();
+
+    // No answer is not the user's refusal.
+    set(Approval::Expired);
+    ask(1, Prod, SQL).await;
+    set(Approval::Refused);
+    ask(1, Prod, SQL).await;
+    assert_eq!((questions(), ran()), (2, 0));
+
+    // The same text, from whomever it comes. Even a user who would approve now is not asked.
+    set(Approval::Approved);
+    world.passes(10 * 60 - 1);
+    for (agent, sql) in [(1, SQL.to_owned()), (2, format!("\n {SQL}\t "))] {
+        let answer = ask(agent, Prod, &sql).await;
+        assert!(answer.is_refusal && answer.text.contains("Do not repeat it"));
+        let (completion, _) = world.entry();
+        assert_eq!(completion.outcome, AgentOutcome::Refused);
+        assert!(
+            completion
+                .note
+                .unwrap()
+                .contains("less than 10 minutes ago")
+        );
+    }
+    assert_eq!((questions(), ran()), (2, 0));
+
+    // Another text and another environment have nothing to do with it.
+    assert!(
+        !ask(1, Prod, "SELECT id, email FROM users LIMIT 1")
+            .await
+            .is_refusal
+    );
+    assert_eq!((questions(), ran()), (3, 1));
+    assert!(!ask(1, Local, SQL).await.is_refusal);
+    assert_eq!((questions(), ran()), (3, 2));
+
+    // A repetition does not make it last longer.
+    world.passes(1);
+    assert!(!ask(1, Prod, SQL).await.is_refusal);
+    assert_eq!((questions(), ran()), (4, 3));
+}

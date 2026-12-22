@@ -75,10 +75,14 @@ async fn production_reads_run_only_after_an_approval() {
     app.user(User::Refuses);
     let (text, is_error) = agent.query("prod", USERS).await;
     assert!(is_error && text.contains("Do not repeat it"), "{text}");
-
+    // Another agent gets the same refusal, and the user is not asked again.
     app.user(User::Approves);
+    let other = app.agent("other agent").await;
+    let (text, is_error) = other.query("prod", USERS).await;
+    assert!(is_error && text.contains("a short time ago"), "{text}");
+
     let started = Instant::now();
-    let answer = agent.query("prod", USERS).await;
+    let answer = agent.query("prod", "SELECT id, email FROM users").await;
     assert_eq!(data(&answer)["rows"][1][1], "o***@***.org");
     assert!(started.elapsed() > Duration::from_secs(1));
     let plan = agent.query("prod", &format!("EXPLAIN {USERS}")).await;
@@ -90,11 +94,16 @@ async fn production_reads_run_only_after_an_approval() {
         .into_iter()
         .map(|entry| (entry.entry.environment, entry.completion.unwrap().outcome));
     let outcomes: Vec<_> = outcomes.collect();
-    use AgentOutcome::{Answered, RefusedByUser};
+    use AgentOutcome::{Answered, Refused, RefusedByUser};
     let prod = Environment::Prod;
     assert_eq!(
         outcomes,
-        [(prod, Answered), (prod, Answered), (prod, RefusedByUser)]
+        [
+            (prod, Answered),
+            (prod, Answered),
+            (prod, Refused),
+            (prod, RefusedByUser)
+        ]
     );
 }
 
