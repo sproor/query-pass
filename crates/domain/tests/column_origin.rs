@@ -28,6 +28,7 @@ fn structure() -> Catalog {
     let counted = sql("count(0) AS `number`,max(`app_db`.`users`.`email`) AS `last`");
     let stored = sql("`app_db`.`my_function`(`app_db`.`users`.`email`) AS `x`");
     let nested = "select `v`.`contact` AS `who` from `app_db`.`contacts` `v`";
+    let aliased = "select `app_db`.`v`.`contact` AS `who` from `app_db`.`contacts` `v`";
     let endless = "select `app_db`.`endless`.`x` AS `x` from `app_db`.`endless`";
 
     catalog(vec![
@@ -45,6 +46,7 @@ fn structure() -> Catalog {
                 view("counted", "number last", Some(&counted)),
                 view("stored", "x", Some(&stored)),
                 view("nested", "who", Some(nested)),
+                view("aliased", "who", Some(aliased)),
                 view("endless", "x", Some(endless)),
                 view("closed", "id email", None),
                 view("changed", "id email name", Some(&contacts)),
@@ -312,7 +314,7 @@ fn values_worked_out_from_a_column_are_computed() {
         "SUBSTRING(email, 2)",
         "email LIKE 'a%'",
         "email = 'a'",
-        "email IS NULL",
+        "NULLIF(email, 'x') IS NULL",
         "CASE WHEN email > 'a' THEN 1 ELSE 0 END",
         "CASE email WHEN 'a' THEN 1 END",
         "IF(email > 'a', 1, 0)",
@@ -886,4 +888,16 @@ fn dual_has_no_columns() {
 
     assert_eq!(analysis.columns, Some(vec![Origin::Safe, Origin::Safe]));
     assert!(!analysis.has_unresolved);
+}
+
+/// The server writes `database.alias.column` for the alias of another view.
+#[test]
+fn an_alias_in_a_view_over_a_view_is_no_rare_form() {
+    let analysis = analysis("SELECT who FROM aliased");
+
+    assert!(!analysis.has_rare_form);
+    assert_eq!(
+        origins("SELECT who FROM aliased"),
+        origins("SELECT who FROM nested").replace("nested", "aliased")
+    );
 }

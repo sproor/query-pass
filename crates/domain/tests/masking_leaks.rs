@@ -152,7 +152,7 @@ fn harmless_columns_stay_readable() {
 }
 
 #[test]
-fn null_stays_null() {
+fn an_empty_column_stays_null() {
     let masking = masking(
         "SELECT email, MAX(email) FROM users",
         &[silent("a"), silent("b")],
@@ -160,7 +160,8 @@ fn null_stays_null() {
 
     let rows = masking.apply(vec![vec![Value::Null, Value::Null]]);
 
-    assert_eq!(rows, [[Value::Null, Value::Null]]);
+    // For a value that was worked out `NULL` could be the answer to a question.
+    assert_eq!(rows, [[Value::Null, Value::Text("[masked]".to_owned())]]);
 }
 
 #[test]

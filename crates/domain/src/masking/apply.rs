@@ -6,7 +6,7 @@ use super::{
 };
 
 impl Masking {
-    /// Masks rows of the result that the decision was made for. `NULL` stays `NULL`.
+    /// Masks rows of the result that the decision was made for. An empty column stays `NULL`.
     pub fn apply(&self, rows: Vec<Row>) -> Vec<Row> {
         rows.into_iter().map(|row| self.row(row)).collect()
     }
@@ -24,11 +24,12 @@ impl Masking {
         let treatments = if row.len() == self.0.len() {
             self.0.clone()
         } else {
-            vec![Treatment::Hide; row.len()]
+            vec![Treatment::HideAll; row.len()]
         };
         row.into_iter()
             .zip(treatments)
             .map(|(value, treatment)| match (value, treatment) {
+                (_, Treatment::HideAll) => Value::Text(MASKED.to_owned()),
                 (Value::Null, _) => Value::Null,
                 (Value::Text(text), Treatment::Show) => Value::Text(hide_emails(&text)),
                 (Value::Text(text), Treatment::Partial(kind)) => Value::Text(partial(kind, &text)),

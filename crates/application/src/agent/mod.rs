@@ -222,6 +222,9 @@ where
         let rules = self.rules().await.map_err(|reply| reply.on(&name))?;
         // Real values go out only if masking was off when the question was asked and still is.
         let is_unmasked = was_unmasked && self.masking.off_for(self.clock.now()).is_some();
+        if !is_unmasked && rules.are_evaded_by(&plan.analysis) {
+            return Err(evaded().on(&name));
+        }
         let masking = decide(
             &plan.analysis,
             &read.columns,
@@ -357,6 +360,10 @@ where
         plan: &Plan,
     ) -> Result<(ClearedRead, bool), Reply> {
         let is_unmasked = self.masking.off_for(self.clock.now()).is_some();
+        let rules = self.rules().await?;
+        if !is_unmasked && rules.are_evaded_by(&plan.analysis) {
+            return Err(evaded());
+        }
         if entry.environment == Environment::Local {
             let cleared = ClearedRead::local(&plan.profile, plan.read.clone());
             let cleared = cleared.map_err(not_cleared)?;
@@ -375,7 +382,7 @@ where
             agent_id: agent,
             request: ApprovalRequest::new(&plan.profile, plan.read.clone()),
             is_unmasked,
-            touches_masked: self.rules().await?.touches_masked(&plan.analysis),
+            touches_masked: rules.touches_masked(&plan.analysis),
         };
         let approval = self.approvals.ask(id, &question).await;
         tracing::info!(entry = id.0, ?approval, "approval answered");
@@ -486,6 +493,15 @@ fn not_cleared(error: ClearanceError) -> Reply {
         }
     };
     Reply::refused(outcome, text)
+}
+
+fn evaded() -> Reply {
+    let text = "Not allowed: the query uses a masked column in a way that could reveal its values. \
+                In conditions, groups, counts and the order of rows, compare a masked column only \
+                with a value written in the query, or with = or <> to a column that is masked in \
+                the same way. Of all functions only LOWER, UPPER, TRIM, COALESCE and IFNULL may \
+                change it there. describe_table shows which columns are masked.";
+    Reply::refused(AgentOutcome::Refused, text)
 }
 
 fn changed() -> Reply {

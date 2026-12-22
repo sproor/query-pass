@@ -171,6 +171,12 @@ impl Rules {
         matching.map(|rule| rule.kind).max()
     }
 
+    /// Whether the statement could bring out a masked value that no result column shows, for
+    /// example with a join on a part of it. Its rows and even their number would tell.
+    pub fn are_evaded_by(&self, analysis: &Analysis) -> bool {
+        analysis.probes.reveal(self)
+    }
+
     /// Whether the statement uses a masked column anywhere, or a name that could be one.
     pub fn touches_masked(&self, analysis: &Analysis) -> bool {
         analysis.has_unresolved
@@ -183,17 +189,20 @@ impl Rules {
 
 impl Rule {
     /// Whether the type of the column shows that the name only looks personal: a flag, a counter,
-    /// a reference, an amount or the time of an event. A date of birth is an [`Kind::Address`], and
-    /// a rule for exactly this name always counts.
+    /// a reference, an amount or the time of an event. A rule for exactly this name always counts.
     fn is_misled_by(&self, column: &ColumnRef) -> bool {
-        if self.kind == Kind::Address || !self.pattern.0.contains('*') {
+        if !self.pattern.0.contains('*') {
             return false;
         }
         let name = column.column.to_ascii_lowercase();
         match column.holds {
             Holds::Anything => false,
-            Holds::Flag | Holds::Fraction | Holds::Moment => true,
-            Holds::WholeNumber => name.ends_with("_id") || name.ends_with("_count"),
+            Holds::Flag => true,
+            Holds::WholeNumber => {
+                name.starts_with("id_") || name.ends_with("_id") || name.ends_with("_count")
+            }
+            // A date of birth and the place of an address on a map are personal.
+            Holds::Fraction | Holds::Moment => self.kind != Kind::Address,
         }
     }
 }

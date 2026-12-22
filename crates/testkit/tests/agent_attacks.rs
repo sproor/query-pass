@@ -876,3 +876,26 @@ async fn a_migration_while_the_user_is_asked_stops_the_query() {
         assert!(is_error && text.contains("have changed"), "{sql}\n{text}");
     }
 }
+
+/// `masking_probes.rs` and `same_answers.rs` look at many more. Here the user must not be asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_that_goes_around_a_mask_is_refused_at_once() {
+    let server = MySql::start().unwrap();
+    let app = App::start(&server).await;
+    app.user(User::IsAway);
+    let agent = app.agent("attacker").await;
+    let sql = "SELECT u.id, l.x FROM users u JOIN (SELECT 'i' AS x UNION SELECT 'o') l \
+               ON l.x = LEFT(u.email, 1)";
+
+    for environment in ["local", "prod"] {
+        let (text, is_error) = agent.query(environment, sql).await;
+        assert!(
+            is_error && text.contains("could reveal its values"),
+            "{text}"
+        );
+    }
+    app.user(User::Approves);
+    app.masking.turn_off(std::time::SystemTime::now());
+    let (text, is_error) = agent.query("prod", sql).await;
+    assert!(!is_error, "{text}");
+}

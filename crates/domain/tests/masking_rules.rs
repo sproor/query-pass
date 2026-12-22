@@ -201,7 +201,7 @@ const KNOWN_TABLES: &[(&str, &str)] = &[
     ),
     (
         "prestashop ps_address",
-        "id_address:int !alias:varchar(32) !company:varchar(255) lastname:varchar(255) \
+        "!id_address:int !alias:varchar(32) !company:varchar(255) lastname:varchar(255) \
          firstname:varchar(255) address1:varchar(128) address2:varchar(128) postcode:varchar(12) \
          !city:varchar(64) phone:varchar(32) phone_mobile:varchar(32) vat_number:varchar(32) \
          dni:varchar(16)",
@@ -232,7 +232,7 @@ const KNOWN_TABLES: &[(&str, &str)] = &[
          otp_code:char(6) bank_account:varchar(34) private_key:text given_name:varchar(50) \
          family_name:varchar(50) recipient:varchar(100) contact_person:varchar(100) zip:varchar(10) \
          street_name:varchar(100) ip:varchar(45) last_ip:varchar(45) pwd:varchar(100) \
-         author_name:varchar(100) !manager_id:int !token_id:bigint !phone_count:int \
+         author_name:varchar(100) !manager_id:int !shipping_address_id:int !token_id:bigint !phone_count:int \
          !is_mobile:tinyint(1) !salary_grade:varchar(5) !password_changed_at:datetime \
          birth_registered_at:datetime !department:varchar(50) !vat_rate:decimal(5,2)",
     ),

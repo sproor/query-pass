@@ -3,11 +3,16 @@
 //! A wrong guess here shows personal data under a harmless name, so every doubt is an answer of
 //! its own: [`Found::Unsure`].
 
+use std::sync::Arc;
+
 use sqlparser::ast::Ident;
 
 use crate::schema::TableNames;
 
-use super::origin::Origin;
+use super::{
+    origin::Origin,
+    probe::{Mix, Probes},
+};
 
 /// A column of a table, a subquery or a join.
 #[derive(Debug, Clone)]
@@ -17,7 +22,44 @@ pub(super) struct Output {
     pub(super) origin: Origin,
     /// Found by its name, but not part of `*`.
     pub(super) invisible: bool,
+    /// The unchanged value of a column of a table or view.
+    pub(super) is_stored: bool,
+    /// Has no name but the text of a function, such as `COUNT(*)`.
+    pub(super) is_call: bool,
+    /// What becomes known when something depends on this value.
+    pub(super) probes: Arc<Probes>,
 }
+
+impl Output {
+    pub(super) fn new(name: Option<String>, origin: Origin) -> Self {
+        Self {
+            name,
+            origin,
+            invisible: false,
+            is_stored: false,
+            is_call: false,
+            probes: Arc::default(),
+        }
+    }
+
+    /// One value that comes from either of the two.
+    pub(super) fn or(self, other: Self) -> Self {
+        let mut probes = (*self.probes).clone();
+        probes.extend(&other.probes);
+        probes.mixed.extend(Mix::new([&self.origin, &other.origin]));
+        Self {
+            origin: self.origin.or(other.origin),
+            is_stored: self.is_stored && other.is_stored,
+            probes: Arc::new(probes),
+            is_call: false,
+            invisible: false,
+            name: self.name,
+        }
+    }
+}
+
+/// The columns that `USING` or `NATURAL` joins.
+type Pairs = Vec<(Output, Output)>;
 
 /// `None` if it is not certain which columns there are.
 pub(super) type Outputs = Option<Vec<Output>>;
@@ -55,7 +97,7 @@ pub(super) struct Scope {
 
 #[derive(Debug)]
 pub(super) enum Found {
-    Column(Origin),
+    Column(Output),
     /// Certainly not here, look further outside.
     Absent,
     Unsure,
@@ -87,6 +129,16 @@ pub(super) fn certain_alias(alias: &Ident) -> Option<String> {
     }
 }
 
+/// Looks for a column of the `SELECT` list in the `GROUP BY`, `HAVING` or `ORDER BY` next to it.
+/// The text of a function has parentheses, so an ordinary name never means it.
+pub(super) fn find_listed(columns: &Outputs, name: &str) -> Found {
+    let named = columns.as_ref().map(|columns| {
+        let named = columns.iter().filter(|column| !column.is_call);
+        named.cloned().collect()
+    });
+    find(&named, name)
+}
+
 /// Looks for a column by its name alone.
 pub(super) fn find(columns: &Outputs, name: &str) -> Found {
     let Some(columns) = columns else {
@@ -99,7 +151,7 @@ pub(super) fn find(columns: &Outputs, name: &str) -> Found {
             .is_some_and(|known| is_same(known, name))
     });
     match (same.next(), same.next()) {
-        (Some(column), None) => Found::Column(column.origin.clone()),
+        (Some(column), None) => Found::Column(column.clone()),
         (Some(_), Some(_)) => Found::Unsure,
         (None, _) => {
             let certain = |name: &str| certain_name(name).is_some();
@@ -153,13 +205,14 @@ impl Joined {
     /// table, then the rest of the left table, then the rest of the right one. For `RIGHT JOIN`
     /// the tables swap places.
     ///
-    /// `names` is `None` for `NATURAL`. Also returns the joined columns.
+    /// `names` is `None` for `NATURAL`. Also returns the pairs of joined columns, `None` if they
+    /// are not certain.
     pub(super) fn merged(
         self,
         other: Self,
         names: Option<&[String]>,
         first: Side,
-    ) -> (Self, Vec<Origin>) {
+    ) -> (Self, Option<Pairs>) {
         let is_certain = !self.has_right_join && !other.has_right_join;
         let columns = match (self.columns, other.columns) {
             (Some(left), Some(right)) if is_certain => match first {
@@ -171,8 +224,8 @@ impl Joined {
         let mut sources = self.sources;
         sources.extend(other.sources);
         let (columns, joined) = match columns {
-            Some((columns, joined)) => (Some(columns), joined),
-            None => (None, vec![Origin::Unknown]),
+            Some((columns, joined)) => (Some(columns), Some(joined)),
+            None => (None, None),
         };
         let merged = Self {
             sources,
@@ -231,7 +284,7 @@ fn merge(
     first: Vec<Output>,
     second: Vec<Output>,
     names: Option<&[String]>,
-) -> Option<(Vec<Output>, Vec<Origin>)> {
+) -> Option<(Vec<Output>, Pairs)> {
     let names = match names {
         Some(names) => names.to_vec(),
         None => common_names(&first, &second)?,
@@ -258,16 +311,12 @@ fn merge(
 
     let mut result: Vec<_> = pairs
         .iter()
-        .map(|(left, right)| Output {
-            name: first[*left].name.clone(),
-            origin: first[*left]
-                .origin
-                .clone()
-                .or(second[*right].origin.clone()),
-            invisible: false,
-        })
+        .map(|(left, right)| first[*left].clone().or(second[*right].clone()))
         .collect();
-    let joined = result.iter().map(|column| column.origin.clone()).collect();
+    let joined = pairs
+        .iter()
+        .map(|(left, right)| (first[*left].clone(), second[*right].clone()))
+        .collect();
     let rest = |columns: Vec<Output>, used: Vec<usize>| {
         let columns = columns.into_iter().enumerate();
         columns.filter_map(move |(index, column)| (!used.contains(&index)).then_some(column))

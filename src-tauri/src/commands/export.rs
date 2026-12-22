@@ -139,6 +139,7 @@ mod tests {
             database: String::new(),
             table: String::new(),
             column: String::new(),
+            ..ResultColumn::default()
         });
         let value =
             |text: Option<&str>| text.map_or(Value::Null, |text| Value::Text(text.to_owned()));

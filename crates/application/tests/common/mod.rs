@@ -20,6 +20,8 @@ use query_pass_domain::{
     statement::{Right, Shape, TableShape},
 };
 
+pub type Meanwhile = Box<dyn FnOnce(&mut Outside) + Send>;
+
 /// Everything outside the use cases. Each switch makes one part fail.
 #[derive(Default)]
 pub struct Outside {
@@ -33,7 +35,7 @@ pub struct Outside {
     pub rules: Rules,
     pub activity: Vec<(NewEntry, Option<(Completion, String)>)>,
     /// Happens while the rights are being read.
-    pub meanwhile: Option<Box<dyn FnOnce(&mut Outside) + Send>>,
+    pub meanwhile: Option<Meanwhile>,
     pub log_is_broken: bool,
     pub log_breaks_later: bool,
     pub checked_with: Vec<Secret>,

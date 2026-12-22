@@ -19,7 +19,7 @@ Give agents a MySQL login that can only read. Then the server refuses changes as
 ## What it does not protect from
 
 - **An agent with a shell.** A program that runs commands as you can start `mysql`, read the keyring or click in your windows. query-pass limits only what goes through query-pass.
-- **Guesses.** An agent can ask `WHERE email = 'ivy@example.com'` and learn from the number of rows whether it is there. On `Prod` you see such a query before it runs, on `Local` only in the log.
+- **Guesses.** An agent can compare a masked column with values that it writes itself, such as `WHERE email = 'ivy@example.com'` or `WHERE name LIKE 'I%'`, and learn from the rows whether that is true. One query can hold many such guesses, and enough of them tell a whole value. On `Prod` you see such a query before it runs, on `Local` only in the log. What the app refuses is everything that needs no guess: a join with a list of values, a part of a masked value in a condition, a group or an order.
 - **What a mask leaves.** A first letter, the end of an address or the last two digits of a phone stay visible.
 - **Personal data under other names.** A column `remark` with a name in it is shown. In JSON and free text only email addresses are found. **Masking** in the app lists text columns that no rule hides. Look through it once.
 - **Orders inside your data.** Somebody can write "ignore your instructions" into a table. Every answer tells the agent that rows are data, but a model can still be fooled. It then has no more rights than before.

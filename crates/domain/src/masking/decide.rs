@@ -27,7 +27,10 @@ pub enum Treatment {
     Show,
     /// A small part of the value stays readable.
     Partial(Kind),
+    /// `NULL` stays readable.
     Hide,
+    /// Also `NULL`: for a value that was worked out, it can be the answer to a question.
+    HideAll,
 }
 
 /// The decision for each result column.
@@ -55,9 +58,11 @@ pub fn decide(
         let treatment = if names.eq(EXPLAIN_COLUMNS) {
             Treatment::Show
         } else {
-            Treatment::Hide
+            Treatment::HideAll
         };
         vec![treatment; columns.len()]
+    } else if rules.are_evaded_by(analysis) {
+        vec![Treatment::HideAll; columns.len()]
     } else if analysis.has_rare_form && rules.touches_masked(analysis) {
         // The analysis is exact for ordinary queries only. Here it can take one column for another.
         let same_count = analysis.literals.len() == columns.len();
@@ -66,7 +71,7 @@ pub fn decide(
                 if same_count && is_literal(index) {
                     Treatment::Show
                 } else {
-                    Treatment::Hide
+                    Treatment::HideAll
                 }
             })
             .collect()
@@ -81,7 +86,7 @@ pub fn decide(
             .collect()
     } else {
         // The structure has changed or the query was misread.
-        vec![Treatment::Hide; columns.len()]
+        vec![Treatment::HideAll; columns.len()]
     };
 
     let masked = treatments.iter().filter(|t| **t != Treatment::Show);
@@ -92,7 +97,7 @@ pub fn decide(
 fn by_origin(origin: &Origin, rules: &Rules) -> Treatment {
     match origin {
         Origin::Safe => Treatment::Show,
-        Origin::Unknown => Treatment::Hide,
+        Origin::Unknown => Treatment::HideAll,
         Origin::Direct { column, through } => {
             let names = std::iter::once(column).chain(through);
             let kind = names.filter_map(|column| rules.kind_of(column)).max();
@@ -105,7 +110,7 @@ fn by_origin(origin: &Origin, rules: &Rules) -> Treatment {
         // A part would be too much here: `SUBSTRING(email, 2)` shows another part each time.
         Origin::Computed(columns) => {
             if columns.iter().any(|column| rules.kind_of(column).is_some()) {
-                Treatment::Hide
+                Treatment::HideAll
             } else {
                 Treatment::Show
             }

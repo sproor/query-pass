@@ -9,12 +9,13 @@ use std::{
 };
 
 use sqlparser::ast::{
-    CaseWhen, Cte, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause,
+    CaseWhen, Cte, Distinct, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause,
     FunctionArguments, GroupByExpr, Ident, InTarget, Join, JoinConstraint, JoinOperator,
     JsonTableColumn, LimitClause, NamedWindowDefinition, NamedWindowExpr, ObjectName,
     ObjectNamePart, OrderByExpr, OrderByKind, Query, Select, SelectItem,
-    SelectItemQualifiedWildcardKind, SetExpr, TableAlias, TableFactor, TableWithJoins, Visit,
-    Visitor, WindowFrameBound, WindowSpec, WindowType, With, visit_relations,
+    SelectItemQualifiedWildcardKind, SetExpr, SetOperator, SetQuantifier, TableAlias, TableFactor,
+    TableWithJoins, UnaryOperator, Value, ValueWithSpan, Visit, Visitor, WindowFrameBound,
+    WindowSpec, WindowType, With, visit_relations,
 };
 
 use crate::{
@@ -27,7 +28,12 @@ use crate::{
     },
 };
 
-use super::scope::{Found, Joined, Output, Outputs, Scope, Side, Source, certain_alias, find};
+use super::{
+    probe::{Effect, Form, Part, Probes, comparison, effect, is_logical},
+    scope::{
+        Found, Joined, Output, Outputs, Scope, Side, Source, certain_alias, find, find_listed,
+    },
+};
 
 const UNITS: &[&str] = &[
     "MICROSECOND",
@@ -95,6 +101,8 @@ pub struct Analysis {
     /// Which result columns are written as a literal or a `COUNT`. Empty if a `*` or a `UNION`
     /// makes their places uncertain.
     pub literals: Vec<bool>,
+    /// Ways to learn a value that no result column shows.
+    pub probes: Probes,
 }
 
 pub fn analyse(read: &CheckedRead, catalog: &Catalog) -> Analysis {
@@ -109,6 +117,13 @@ pub fn analyse(read: &CheckedRead, catalog: &Catalog) -> Analysis {
         if has_rare_form {
             let namesakes = analyser.namesakes();
             analyser.used.extend(namesakes);
+            let mut probes = std::mem::take(&mut analyser.probes);
+            probes.widen(|columns| {
+                let mut wider = columns.clone();
+                wider.extend(analyser.namesakes_of(columns));
+                wider
+            });
+            analyser.probes = probes;
         }
         Ok(Analysis {
             columns: columns.map(|columns| columns.into_iter().map(|c| c.origin).collect()),
@@ -116,6 +131,7 @@ pub fn analyse(read: &CheckedRead, catalog: &Catalog) -> Analysis {
             has_unresolved: analyser.has_unresolved,
             has_rare_form,
             literals: query.map(literals).unwrap_or_default(),
+            probes: analyser.probes,
         })
     });
     let analysis = analysis.unwrap_or(Analysis {
@@ -124,6 +140,10 @@ pub fn analyse(read: &CheckedRead, catalog: &Catalog) -> Analysis {
         has_unresolved: true,
         has_rare_form: true,
         literals: Vec::new(),
+        probes: Probes {
+            unknown: true,
+            ..Probes::default()
+        },
     });
     log(&analysis);
     analysis
@@ -151,6 +171,10 @@ impl Origin {
             Self::Computed(columns) => columns.iter().collect(),
             Self::Safe | Self::Unknown => Vec::new(),
         }
+    }
+
+    pub(super) fn set(&self) -> BTreeSet<ColumnRef> {
+        self.columns().into_iter().cloned().collect()
     }
 
     /// A value worked out from all of these.
@@ -206,7 +230,7 @@ struct Named {
     reads: HashSet<String>,
 }
 
-struct Analyser<'a> {
+pub(super) struct Analyser<'a> {
     catalog: &'a Catalog,
     /// Names of all tables of the catalog, in lower case.
     table_names: &'a HashSet<String>,
@@ -230,6 +254,9 @@ struct Analyser<'a> {
     has_using: bool,
     /// A join without a condition, or one in parentheses.
     has_loose_join: bool,
+    pub(super) probes: Probes,
+    /// While a result column is read: what becomes known once something depends on it.
+    pub(super) pending: Option<Probes>,
 }
 
 impl<'a> Analyser<'a> {
@@ -246,6 +273,8 @@ impl<'a> Analyser<'a> {
             is_rare: false,
             has_using: false,
             has_loose_join: false,
+            probes: Probes::default(),
+            pending: None,
             table_names,
             catalog,
             database,
@@ -276,7 +305,11 @@ impl<'a> Analyser<'a> {
     /// Columns of the tables read here that have the name of a used one. In a rare form a name can
     /// mean another of them.
     fn namesakes(&self) -> Vec<ColumnRef> {
-        let used: HashSet<_> = self.used.iter().map(|c| c.column.to_lowercase()).collect();
+        self.namesakes_of(&self.used)
+    }
+
+    fn namesakes_of(&self, columns: &BTreeSet<ColumnRef>) -> Vec<ColumnRef> {
+        let used: HashSet<_> = columns.iter().map(|c| c.column.to_lowercase()).collect();
         let read = self.read.iter();
         read.filter_map(|(database, name)| Some((database, self.catalog.table(database, name)?)))
             .flat_map(|(database, table)| {
@@ -339,7 +372,12 @@ impl<'a> Analyser<'a> {
         self.query(query)
     }
 
+    /// What a query leaves out or counts is not protected by the mask of a value around it.
     fn query(&mut self, query: &Query) -> Outputs {
+        self.unprotected(|this| this.read_query(query))
+    }
+
+    fn read_query(&mut self, query: &Query) -> Outputs {
         let outer_names = self.named.len();
         if let Some(with) = &query.with {
             self.with(with);
@@ -367,7 +405,7 @@ impl<'a> Analyser<'a> {
                     list: None,
                     windows: Origin::Safe,
                 });
-                self.order_by(order_by);
+                self.order_or_group(order_by.iter().map(|order| &order.expr), &columns);
                 self.scopes.pop();
                 columns
             }
@@ -391,23 +429,27 @@ impl<'a> Analyser<'a> {
         match body {
             SetExpr::Select(select) => self.select(select, &[]),
             SetExpr::Query(query) => self.query(query),
-            SetExpr::SetOperation { left, right, .. } => {
+            SetExpr::SetOperation {
+                op,
+                set_quantifier,
+                left,
+                right,
+            } => {
                 let left = self.body(left);
                 let right = self.body(right);
-                let (left, right) = (left?, right?);
-                if left.len() != right.len() {
-                    return None;
+                let keeps_all = *op == SetOperator::Union && *set_quantifier == SetQuantifier::All;
+                let columns = match (left, right) {
+                    (Some(left), Some(right)) if left.len() == right.len() => {
+                        let pairs = left.into_iter().zip(right);
+                        Some(pairs.map(|(left, right)| left.or(right)).collect())
+                    }
+                    _ => None,
+                };
+                if !keeps_all {
+                    // How many rows are left depends on every value.
+                    self.depend_on(&columns);
                 }
-                let pairs = left.into_iter().zip(right);
-                Some(
-                    pairs
-                        .map(|(left, right)| Output {
-                            name: left.name,
-                            origin: left.origin.or(right.origin),
-                            invisible: false,
-                        })
-                        .collect(),
-                )
+                columns
             }
             _ => {
                 self.unknown();
@@ -463,11 +505,7 @@ impl<'a> Analyser<'a> {
     fn recursive(&mut self, alias: &TableAlias, query: &Query) -> Outputs {
         let names = first_names(&query.body);
         let itself = names.map(|names| {
-            let safe = |name| Output {
-                name,
-                origin: Origin::Safe,
-                invisible: false,
-            };
+            let safe = |name| Output::new(name, Origin::Safe);
             names.into_iter().map(safe).collect()
         });
         let itself = renamed(itself, alias);
@@ -492,6 +530,7 @@ impl<'a> Analyser<'a> {
 
         // Both must agree on the number of columns.
         let (itself, columns) = (itself?, columns?);
+        self.depend_on(&Some(columns.clone()));
         (itself.len() == columns.len()).then(|| {
             itself
                 .into_iter()
@@ -523,22 +562,53 @@ impl<'a> Analyser<'a> {
         }
 
         let columns = self.projection(&select.projection);
-        self.exprs(&select.selection);
+        if matches!(select.distinct, Some(Distinct::Distinct)) {
+            self.depend_on(&columns);
+        }
+        if let Some(condition) = &select.selection {
+            self.condition(condition);
+        }
         if let Some(scope) = self.scopes.last_mut() {
             scope.list.clone_from(&columns);
         }
         match &select.group_by {
-            GroupByExpr::Expressions(exprs, _) => {
-                self.exprs(exprs);
-            }
+            GroupByExpr::Expressions(exprs, _) => self.order_or_group(exprs, &columns),
             GroupByExpr::All(_) => {
                 self.unknown();
             }
         }
-        self.exprs(&select.having);
-        self.order_by(order_by);
+        if let Some(condition) = &select.having {
+            self.condition(condition);
+        }
+        self.order_or_group(order_by.iter().map(|order| &order.expr), &columns);
         self.scopes.pop();
         columns
+    }
+
+    /// Something is decided by the values of these columns.
+    fn depend_on(&mut self, columns: &Outputs) {
+        for column in columns.iter().flatten() {
+            self.probe(&column.probes);
+        }
+    }
+
+    /// A number in `GROUP BY` or `ORDER BY` stands for a column of the result.
+    fn order_or_group<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>, columns: &Outputs) {
+        for expr in exprs {
+            self.expr(expr);
+            let Expr::Value(ValueWithSpan {
+                value: Value::Number(number, _),
+                ..
+            }) = expr
+            else {
+                continue;
+            };
+            let place = number.to_string().parse::<usize>().ok();
+            let column = place.and_then(|place| columns.as_ref()?.get(place.checked_sub(1)?));
+            if let Some(column) = column {
+                self.probe(&column.probes);
+            }
+        }
     }
 
     fn projection(&mut self, items: &[SelectItem]) -> Outputs {
@@ -546,10 +616,12 @@ impl<'a> Analyser<'a> {
         for item in items {
             let added = match item {
                 SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                    let (part, probes) = self.protected(|this| this.part(expr));
                     Some(vec![Output {
-                        name: item_name(item),
-                        origin: self.expr(expr),
-                        invisible: false,
+                        is_stored: part.form == Form::Stored,
+                        is_call: is_call(item),
+                        probes,
+                        ..Output::new(item_name(item), part.origin)
                     }])
                 }
                 SelectItem::Wildcard(_) => {
@@ -669,13 +741,13 @@ impl<'a> Analyser<'a> {
         };
 
         let (mut joined, merged) = match constraint {
-            JoinConstraint::None => (left.beside(right), Vec::new()),
+            JoinConstraint::None => (left.beside(right), Some(Vec::new())),
             JoinConstraint::On(expr) => {
                 let joined = left.beside(right);
                 self.inside(before.clone().beside(joined.clone()), |this| {
-                    this.expr(expr)
+                    this.condition(expr)
                 });
-                (joined, Vec::new())
+                (joined, Some(Vec::new()))
             }
             JoinConstraint::Natural => {
                 self.is_rare = true;
@@ -691,8 +763,17 @@ impl<'a> Analyser<'a> {
                 left.merged(right, Some(&names), first)
             }
         };
-        for origin in merged {
-            self.note(origin);
+        match merged {
+            Some(pairs) => {
+                for (left, right) in pairs {
+                    self.compare(&[part_of(&left), part_of(&right)], true);
+                    self.note(left.or(right).origin);
+                }
+            }
+            None => {
+                self.unknown();
+                self.probes.unknown = true;
+            }
         }
         // `a RIGHT JOIN b ON ...` of two plain tables holds no surprises.
         let has_condition = matches!(constraint, JoinConstraint::On(_));
@@ -761,11 +842,9 @@ impl<'a> Analyser<'a> {
                 let origin = Origin::computed([origin]);
                 let mut names = Vec::new();
                 json_names(columns, &mut names);
-                let columns = names.into_iter().map(|name| Output {
-                    name,
-                    origin: origin.clone(),
-                    invisible: false,
-                });
+                let columns = names
+                    .into_iter()
+                    .map(|name| Output::new(name, origin.clone()));
                 Joined::one(derived(Some(columns.collect()), alias.as_ref()))
             }
             TableFactor::NestedJoin {
@@ -873,17 +952,16 @@ impl<'a> Analyser<'a> {
         let columns = table.columns.iter().zip(origins);
         let mut columns: Vec<_> = columns
             .map(|(column, origin)| Output {
-                name: Some(column.name.clone()),
-                origin,
                 invisible: column.invisible,
+                is_stored: true,
+                ..Output::new(Some(column.name.clone()), origin)
             })
             .collect();
         if table.has_hidden_columns {
             // Stands for the columns this login cannot see. Any unknown name may be one of them.
             columns.push(Output {
-                name: None,
-                origin: Origin::Unknown,
                 invisible: true,
+                ..Output::new(None, Origin::Unknown)
             });
         }
         Some(columns)
@@ -929,11 +1007,7 @@ impl<'a> Analyser<'a> {
                     .generated(expression, &known)
                     .through(column_ref(column)),
             };
-            known.push(Output {
-                name: Some(column.name.clone()),
-                origin,
-                invisible: false,
-            });
+            known.push(Output::new(Some(column.name.clone()), origin));
         }
         known.into_iter().map(|column| column.origin).collect()
     }
@@ -973,54 +1047,98 @@ impl<'a> Analyser<'a> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Origin {
+        self.part(expr).origin
+    }
+
+    fn parts<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) -> Vec<Part> {
+        exprs.into_iter().map(|expr| self.part(expr)).collect()
+    }
+
+    /// Reads an expression and notes what a comparison in it could bring out.
+    pub(super) fn part(&mut self, expr: &Expr) -> Part {
         match expr {
-            Expr::Identifier(name) => self.column(std::slice::from_ref(name)),
-            Expr::CompoundIdentifier(parts) => self.column(parts),
-            Expr::Nested(expr) => self.expr(expr),
-            Expr::Value(_) => Origin::Safe,
-            Expr::TypedString(literal) if is_typed_literal(literal) => Origin::Safe,
-            Expr::Prefixed { prefix, value } if is_introducer(prefix, value) => Origin::Safe,
-            Expr::Subquery(query) => match self.query(query) {
-                // A single column keeps its origin.
-                Some(columns) if columns.len() == 1 => {
-                    let origin = columns.into_iter().next().map(|column| column.origin);
-                    origin.unwrap_or(Origin::Unknown)
-                }
-                Some(columns) => Origin::computed(columns.into_iter().map(|c| c.origin)),
-                None => self.unknown(),
-            },
+            Expr::Identifier(name) => self.named(std::slice::from_ref(name)),
+            Expr::CompoundIdentifier(parts) => self.named(parts),
+            Expr::Nested(expr) => self.part(expr),
+            Expr::Value(_) => Part::literal(),
+            Expr::TypedString(literal) if is_typed_literal(literal) => Part::literal(),
+            Expr::Prefixed { prefix, value } if is_introducer(prefix, value) => Part::literal(),
+            Expr::Subquery(query) => {
+                let columns = self.query(query);
+                self.single_value(columns)
+            }
             Expr::Exists { subquery, .. } => {
                 self.query(subquery);
-                Origin::Safe
+                Part::other(Origin::Safe)
             }
             Expr::Function(function) => self.function(function),
 
+            Expr::IsNull(expr) | Expr::IsNotNull(expr) => {
+                let part = self.part(expr);
+                if part.form == Form::Stored && part.origin != Origin::Unknown {
+                    // Whether there is a value at all is shown everywhere else too.
+                    return Part::other(Origin::Safe);
+                }
+                self.compare(&[part.clone(), Part::literal()], false);
+                worked_out([part])
+            }
             Expr::IsFalse(expr)
             | Expr::IsNotFalse(expr)
             | Expr::IsTrue(expr)
             | Expr::IsNotTrue(expr)
-            | Expr::IsNull(expr)
-            | Expr::IsNotNull(expr)
             | Expr::IsUnknown(expr)
             | Expr::IsNotUnknown(expr)
-            | Expr::Collate { expr, .. }
-            | Expr::UnaryOp { expr, .. }
+            | Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr,
+            } => Part::other(Origin::computed([self.condition(expr)])),
+            Expr::Collate { expr, .. } => {
+                let part = self.part(expr);
+                Part {
+                    form: part.form,
+                    ..worked_out([part])
+                }
+            }
+            Expr::UnaryOp { expr, .. }
             | Expr::Convert { expr, .. }
             | Expr::Cast { expr, .. }
             | Expr::Extract { expr, .. }
             | Expr::Ceil { expr, .. }
-            | Expr::Floor { expr, .. } => self.exprs([expr.as_ref()]),
-            Expr::BinaryOp { left, right, .. }
-            | Expr::AnyOp { left, right, .. }
-            | Expr::AllOp { left, right, .. } => self.exprs([left.as_ref(), right.as_ref()]),
+            | Expr::Floor { expr, .. } => self.changed([expr.as_ref()]),
+            Expr::Interval(interval) => self.changed([interval.value.as_ref()]),
+            Expr::Tuple(items) => worked_out(self.parts(items)),
+
+            Expr::BinaryOp { left, op, right } if is_logical(op) => {
+                let both = [left, right].map(|side| self.condition(side));
+                Part::other(Origin::computed(both))
+            }
+            Expr::BinaryOp { left, op, right } => {
+                let both = self.parts([left.as_ref(), right.as_ref()]);
+                match comparison(op) {
+                    Some(is_equality) => self.compare(&both, is_equality),
+                    None => self.apply(&both),
+                }
+                worked_out(both)
+            }
+            Expr::AnyOp {
+                left,
+                compare_op,
+                right,
+                ..
+            }
+            | Expr::AllOp {
+                left,
+                compare_op,
+                right,
+            } => {
+                let both = self.parts([left.as_ref(), right.as_ref()]);
+                self.compare(&both, comparison(compare_op) == Some(true));
+                worked_out(both)
+            }
             Expr::Between {
                 expr, low, high, ..
-            } => self.exprs([expr.as_ref(), low.as_ref(), high.as_ref()]),
-            Expr::RLike { expr, pattern, .. } => self.exprs([expr.as_ref(), pattern.as_ref()]),
-            Expr::Position { expr, r#in } => self.exprs([expr.as_ref(), r#in.as_ref()]),
-            Expr::MemberOf(member) => self.exprs([member.value.as_ref(), member.array.as_ref()]),
-            Expr::Interval(interval) => self.exprs([interval.value.as_ref()]),
-            Expr::Tuple(items) => self.exprs(items),
+            } => self.compared([expr.as_ref(), low.as_ref(), high.as_ref()]),
+            Expr::RLike { expr, pattern, .. } => self.compared([expr.as_ref(), pattern.as_ref()]),
             Expr::Like {
                 expr,
                 pattern,
@@ -1028,8 +1146,10 @@ impl<'a> Analyser<'a> {
                 ..
             } => {
                 let all = [expr.as_ref(), pattern.as_ref()].into_iter();
-                self.exprs(all.chain(escape_char.as_deref()))
+                self.compared(all.chain(escape_char.as_deref()))
             }
+            Expr::MemberOf(member) => self.compared([member.value.as_ref(), member.array.as_ref()]),
+            Expr::Position { expr, r#in } => self.changed([expr.as_ref(), r#in.as_ref()]),
             Expr::Substring {
                 expr,
                 substring_from,
@@ -1038,22 +1158,35 @@ impl<'a> Analyser<'a> {
             } => {
                 let range = substring_from.as_deref().into_iter();
                 let range = range.chain(substring_for.as_deref());
-                self.exprs(std::iter::once(expr.as_ref()).chain(range))
+                self.changed(std::iter::once(expr.as_ref()).chain(range))
             }
             Expr::Trim {
                 trim_what, expr, ..
-            } => self.exprs(std::iter::once(expr.as_ref()).chain(trim_what.as_deref())),
+            } => match trim_what {
+                None => {
+                    let part = self.part(expr);
+                    Part {
+                        form: part.form,
+                        ..worked_out([part])
+                    }
+                }
+                Some(what) => self.changed([expr.as_ref(), what.as_ref()]),
+            },
             Expr::In { expr, target, .. } => {
-                let left = self.expr(expr);
-                let right = match target {
-                    InTarget::List(items) => self.exprs(items),
-                    InTarget::Subquery(query) => match self.query(query) {
-                        Some(columns) => Origin::computed(columns.into_iter().map(|c| c.origin)),
-                        None => self.unknown(),
-                    },
-                    _ => self.unknown(),
+                let left = self.part(expr);
+                let mut all = match target {
+                    InTarget::List(items) => self.parts(items),
+                    InTarget::Subquery(query) => {
+                        let columns = self.query(query);
+                        vec![self.single_value(columns)]
+                    }
+                    _ => vec![Part::other(self.unknown())],
                 };
-                Origin::computed([left, right])
+                for right in &all {
+                    self.compare(&[left.clone(), right.clone()], true);
+                }
+                all.push(left);
+                worked_out(all)
             }
             Expr::Case {
                 operand,
@@ -1061,73 +1194,162 @@ impl<'a> Analyser<'a> {
                 else_result,
                 ..
             } => {
-                let when = conditions
-                    .iter()
-                    .flat_map(|CaseWhen { condition, result }| [condition, result]);
-                let rest = operand.as_deref().into_iter();
-                self.exprs(rest.chain(when).chain(else_result.as_deref()))
+                let operand = operand.as_deref().map(|operand| self.part(operand));
+                let mut all = Vec::new();
+                let mut results = Vec::new();
+                for CaseWhen { condition, result } in conditions {
+                    match &operand {
+                        Some(operand) => {
+                            let value = self.part(condition);
+                            self.compare(&[operand.clone(), value.clone()], true);
+                            all.push(value);
+                        }
+                        None => all.push(Part::other(self.condition(condition))),
+                    }
+                    results.push(self.part(result));
+                }
+                results.extend(else_result.as_deref().map(|result| self.part(result)));
+                self.blend(&results);
+                all.extend(operand);
+                all.extend(results);
+                worked_out(all)
             }
             Expr::MatchAgainst { columns, .. } => {
-                let origins: Vec<_> = columns
-                    .iter()
-                    .map(|column| {
-                        let name: Vec<_> = parts(column).cloned().collect();
-                        self.column(&name)
-                    })
-                    .collect();
-                Origin::computed(origins)
+                let mut all = Vec::new();
+                for column in columns {
+                    let name: Vec<_> = parts(column).cloned().collect();
+                    let part = self.named(&name);
+                    self.compare(&[part.clone(), Part::literal()], false);
+                    all.push(part);
+                }
+                worked_out(all)
             }
-            _ => self.unknown(),
+            _ => Part::other(self.unknown()),
         }
     }
 
-    fn function(&mut self, function: &Function) -> Origin {
-        let mut origins = Vec::new();
+    fn compared<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) -> Part {
+        let all = self.parts(exprs);
+        self.compare(&all, false);
+        worked_out(all)
+    }
+
+    fn changed<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) -> Part {
+        let all = self.parts(exprs);
+        self.apply(&all);
+        worked_out(all)
+    }
+
+    /// The value of a subquery. A single column keeps its origin.
+    fn single_value(&mut self, columns: Outputs) -> Part {
+        self.depend_on(&columns);
+        match columns {
+            Some(columns) if columns.len() == 1 => {
+                let only = columns.first().map(part_of);
+                only.unwrap_or_else(|| Part::other(Origin::Unknown))
+            }
+            Some(columns) => Part::other(Origin::computed(columns.into_iter().map(|c| c.origin))),
+            None => Part::other(self.unknown()),
+        }
+    }
+
+    fn function(&mut self, function: &Function) -> Part {
+        let effect = effect(function);
+        if effect == Effect::Count {
+            // The number is shown whatever it counts.
+            self.unprotected(|this| this.function_parts(function, effect));
+            return Part::other(Origin::Safe);
+        }
+        let parts = self.function_parts(function, effect);
+        match plain_name(function).map(|name| name.value.as_str()) {
+            Some(name) if is_allowed_function(name) => {
+                let is_unchanged = match effect {
+                    Effect::Unchanged => {
+                        parts.first().is_some_and(|part| part.form == Form::Stored)
+                            && parts[1..].iter().all(|part| part.form == Form::Literal)
+                    }
+                    // `row_number = 1` is what `ORDER BY` with `LIMIT 1` gives.
+                    Effect::Rank => true,
+                    _ => false,
+                };
+                let value = worked_out(parts);
+                if is_unchanged {
+                    Part {
+                        form: Form::Stored,
+                        ..value
+                    }
+                } else {
+                    value
+                }
+            }
+            // A stored function can return anything.
+            _ => Part::other(self.unknown()),
+        }
+    }
+
+    fn function_parts(&mut self, function: &Function, effect: Effect) -> Vec<Part> {
+        let mut parts = Vec::new();
         match &function.args {
             FunctionArguments::None => {}
             FunctionArguments::Subquery(query) => {
                 let columns = self.query(query);
-                origins.push(match columns {
-                    Some(columns) => Origin::computed(columns.into_iter().map(|c| c.origin)),
-                    None => self.unknown(),
-                });
+                parts.push(self.single_value(columns));
             }
             FunctionArguments::List(list) => {
                 let units = usize::from(starts_with_unit(function));
-                for arg in list.args.iter().skip(units) {
-                    origins.push(match arg {
-                        FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => self.expr(expr),
-                        FunctionArg::Unnamed(FunctionArgExpr::Wildcard) => Origin::Safe,
-                        _ => self.unknown(),
+                for (index, arg) in list.args.iter().skip(units).enumerate() {
+                    parts.push(match arg {
+                        FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))
+                            if effect == Effect::Choice && index == 0 =>
+                        {
+                            Part::other(self.condition(expr))
+                        }
+                        FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => self.part(expr),
+                        FunctionArg::Unnamed(FunctionArgExpr::Wildcard) => Part::literal(),
+                        _ => Part::other(self.unknown()),
                     });
+                }
+                match effect {
+                    Effect::Comparison => self.compare(&parts, true),
+                    Effect::Any => self.apply(&parts),
+                    // The first one only decides.
+                    Effect::Choice => self.blend(parts.get(1..).unwrap_or_default()),
+                    Effect::Whole | Effect::Unchanged => self.blend(&parts),
+                    // Each of several is counted for itself.
+                    Effect::Count | Effect::Rank => {}
                 }
                 for clause in &list.clauses {
-                    origins.push(match clause {
-                        FunctionArgumentClause::OrderBy(exprs) => self.order_by(exprs),
-                        FunctionArgumentClause::Separator(_) => Origin::Safe,
-                        _ => self.unknown(),
-                    });
+                    match clause {
+                        FunctionArgumentClause::OrderBy(exprs) => {
+                            parts.push(Part::other(self.order_by(exprs)));
+                        }
+                        FunctionArgumentClause::Separator(_) => {}
+                        _ => parts.push(Part::other(self.unknown())),
+                    }
                 }
             }
         }
-        origins.push(match &function.over {
-            None => Origin::Safe,
-            Some(WindowType::WindowSpec(spec)) => self.window(spec),
+        match &function.over {
+            None => {}
+            Some(WindowType::WindowSpec(spec)) => {
+                let window = self.window(spec);
+                parts.push(Part::other(window));
+            }
             Some(WindowType::NamedWindow(_)) => {
                 let scope = self.scopes.last();
-                scope.map_or(Origin::Unknown, |scope| scope.windows.clone())
+                let window = scope.map_or(Origin::Unknown, |scope| scope.windows.clone());
+                parts.push(Part::other(window));
             }
-        });
-
-        match plain_name(function).map(|name| name.value.as_str()) {
-            Some(name) if name.eq_ignore_ascii_case("COUNT") => Origin::Safe,
-            Some(name) if is_allowed_function(name) => Origin::computed(origins),
-            // A stored function can return anything.
-            _ => self.unknown(),
         }
+        parts
     }
 
+    /// The server sorts the rows for a window, and they can come out in this order.
     fn window(&mut self, spec: &WindowSpec) -> Origin {
+        self.unprotected(|this| this.window_parts(spec))
+    }
+
+    fn window_parts(&mut self, spec: &WindowSpec) -> Origin {
         let partition = self.exprs(&spec.partition_by);
         let order = self.order_by(&spec.order_by);
         let frame = spec.window_frame.iter();
@@ -1155,41 +1377,63 @@ impl<'a> Analyser<'a> {
     }
 
     /// Finds the column that a name means, from the innermost query outwards.
-    fn column(&mut self, name: &[Ident]) -> Origin {
-        let origin = match name {
+    fn named(&mut self, name: &[Ident]) -> Part {
+        let unknown = || Output::new(None, Origin::Unknown);
+        let column = match name {
             // The key of a table, which no list of columns shows under this name.
-            [.., column] if is_row_id(&column.value) => Origin::Unknown,
-            [column] if is_reserved_function(column) => Origin::Safe,
+            [.., column] if is_row_id(&column.value) => unknown(),
+            [column] if is_reserved_function(column) => return Part::literal(),
             [column] => self.short_name(&column.value),
             [table, column] => self.long_name(None, &table.value, &column.value),
             [database, table, column] => {
-                self.is_rare |= self.aliases.contains(&table.value.to_lowercase())
-                    || self.with_names.contains(&table.value.to_lowercase());
+                let name = table.value.to_lowercase();
+                let is_new = self.aliases.contains(&name) || self.with_names.contains(&name);
+                self.is_rare |= is_new && !self.is_clear_in_view(&database.value, &table.value);
                 self.long_name(Some(&database.value), &table.value, &column.value)
             }
-            _ => Origin::Unknown,
+            _ => unknown(),
         };
-        self.note(origin)
+        self.probe(&column.probes);
+        if column.origin == Origin::Unknown {
+            // Nobody knows what depends on it.
+            self.sink().unknown = true;
+        }
+        self.note(column.origin.clone());
+        part_of(&column)
     }
 
-    fn short_name(&mut self, name: &str) -> Origin {
+    /// In the definition of a view the server writes `database.alias.column` for an alias of
+    /// another view. The name is clear when only one table there has it.
+    fn is_clear_in_view(&self, database: &str, table: &str) -> bool {
+        let Some(scope) = self.scopes.last().filter(|_| self.view_depth > 0) else {
+            return false;
+        };
+        let mut same =
+            scope.joined.sources.iter().filter(|source| {
+                source.name == table && source.database.as_deref() == Some(database)
+            });
+        same.next().is_some() && same.next().is_none()
+    }
+
+    fn short_name(&mut self, name: &str) -> Output {
+        let unknown = || Output::new(None, Origin::Unknown);
         for (depth, scope) in self.scopes.iter().rev().enumerate() {
             // A reference to an outer query without a table in front.
             self.is_rare |= depth > 0;
             let here = find(&scope.joined.columns, name);
             // In HAVING and ORDER BY the name can mean the SELECT list as well.
             if scope.list.is_some() {
-                match (here, find(&scope.list, name)) {
+                match (here, find_listed(&scope.list, name)) {
                     (Found::Column(column), Found::Column(listed)) => return column.or(listed),
-                    (Found::Column(origin), Found::Absent)
-                    | (Found::Absent, Found::Column(origin)) => return origin,
+                    (Found::Column(column), Found::Absent)
+                    | (Found::Absent, Found::Column(column)) => return column,
                     (Found::Absent, Found::Absent) => continue,
-                    _ => return Origin::Unknown,
+                    _ => return unknown(),
                 }
             }
             match here {
-                Found::Column(origin) => return origin,
-                Found::Unsure => return Origin::Unknown,
+                Found::Column(column) => return column,
+                Found::Unsure => return unknown(),
                 Found::Absent => {}
             }
             // An inner query also sees the names of the SELECT list outside.
@@ -1198,13 +1442,14 @@ impl<'a> Analyser<'a> {
                 None => true,
             };
             if depth > 0 && scope.list_names.iter().any(listed) {
-                return Origin::Unknown;
+                return unknown();
             }
         }
-        Origin::Unknown
+        unknown()
     }
 
-    fn long_name(&mut self, database: Option<&str>, table: &str, column: &str) -> Origin {
+    fn long_name(&mut self, database: Option<&str>, table: &str, column: &str) -> Output {
+        let unknown = || Output::new(None, Origin::Unknown);
         let table_names = self.catalog.table_names;
         // Nothing else in the query has this name, so it is clear which table is meant.
         let count = self.name_counts.get(&table.to_lowercase());
@@ -1212,17 +1457,17 @@ impl<'a> Analyser<'a> {
         for (depth, scope) in self.scopes.iter().rev().enumerate() {
             self.is_rare |= depth > 0 && !is_clear;
             match scope.joined.source(database, table, table_names) {
-                Err(_) => return Origin::Unknown,
+                Err(_) => return unknown(),
                 Ok(None) => {}
                 Ok(Some(source)) => {
                     return match find(&source.columns, column) {
-                        Found::Column(origin) => origin,
-                        Found::Absent | Found::Unsure => Origin::Unknown,
+                        Found::Column(column) => column,
+                        Found::Absent | Found::Unsure => unknown(),
                     };
                 }
             }
         }
-        Origin::Unknown
+        unknown()
     }
 }
 
@@ -1263,6 +1508,40 @@ impl Visitor for NameCounts {
             self.add(&alias.name.value);
         }
         ControlFlow::Continue(())
+    }
+}
+
+fn is_call(item: &SelectItem) -> bool {
+    let SelectItem::UnnamedExpr(Expr::Function(function)) = item else {
+        return false;
+    };
+    matches!(function.args, FunctionArguments::List(_))
+}
+
+fn part_of(column: &Output) -> Part {
+    // A name that cannot be traced meets a value of the statement like any other column.
+    let is_unchanged = column.is_stored || column.origin == Origin::Unknown;
+    Part {
+        origin: column.origin.clone(),
+        form: if is_unchanged {
+            Form::Stored
+        } else {
+            Form::Other
+        },
+    }
+}
+
+/// One value from several.
+fn worked_out(parts: impl IntoIterator<Item = Part>) -> Part {
+    let parts: Vec<_> = parts.into_iter().collect();
+    let is_literal = parts.iter().all(|part| part.form == Form::Literal);
+    Part {
+        form: if is_literal {
+            Form::Literal
+        } else {
+            Form::Other
+        },
+        origin: Origin::computed(parts.into_iter().map(|part| part.origin)),
     }
 }
 

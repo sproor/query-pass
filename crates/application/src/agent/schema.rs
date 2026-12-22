@@ -150,7 +150,7 @@ pub(super) fn describe_table(
         masked: match treatment {
             Treatment::Show => None,
             Treatment::Partial(_) => Some("partly"),
-            Treatment::Hide => Some("completely"),
+            Treatment::Hide | Treatment::HideAll => Some("completely"),
         },
     });
     let description = Description {
