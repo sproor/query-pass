@@ -37,9 +37,6 @@ fn analysis(sql: &str) -> (Analysis, bool) {
 fn silent(name: &str) -> ResultColumn {
     ResultColumn {
         name: name.to_owned(),
-        database: String::new(),
-        table: String::new(),
-        column: String::new(),
         ..ResultColumn::default()
     }
 }

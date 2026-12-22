@@ -818,3 +818,58 @@ fn show_knows_its_database() {
         assert_eq!(shown(sql), ShownDatabase::NotNeeded, "{sql}");
     }
 }
+
+#[test]
+fn a_question_about_an_account_is_no_change() {
+    for sql in [
+        "SHOW GRANTS FOR 'app_user'@'%'",
+        "SHOW GRANTS FOR `app_user`@`%`",
+        "SHOW GRANTS FOR app_user@localhost",
+        "SHOW GRANTS FOR 'app_user'@'%' USING 'app_role'@'%'",
+        "SHOW CREATE USER 'app_user'@'%'",
+    ] {
+        assert!(
+            matches!(classify(sql), StatementKind::Inspection { .. }),
+            "{sql}: {:?}",
+            classify(sql)
+        );
+    }
+    // The code in a comment runs, whatever stands around it.
+    let sql = "SHOW GRANTS FOR 'app_user'@'%' /*! USING 'app_role'@'%' */";
+    assert_eq!(warnings(sql), [Warning::HiddenCode]);
+    // Without a comment nothing is hidden.
+    assert_eq!(warnings("SHOW TABLES LIKE 'a' := 'b'"), []);
+    assert!(!matches!(
+        classify("SHOW TABLES WHERE Name = @a"),
+        StatementKind::Inspection { .. }
+    ));
+}
+
+#[test]
+fn a_set_that_outlives_its_connection_is_refused_with_the_true_reason() {
+    let refused = |sql: &str| match classify(sql) {
+        StatementKind::Unsupported { reason } => reason,
+        other => panic!("{sql}: {other:?}"),
+    };
+    for sql in [
+        "SET GLOBAL max_connections = 10",
+        "SET @@global.max_connections = 10",
+        "SET sort_buffer_size = 1, GLOBAL max_connections = 10",
+        "SET PASSWORD = 'x'",
+    ] {
+        assert_eq!(refused(sql), StatementError::SetThatLasts, "{sql}");
+    }
+    for sql in ["SET sort_buffer_size = 1", "SET @a = 'global'"] {
+        assert_eq!(refused(sql), StatementError::SessionStatement, "{sql}");
+    }
+    // What the text advises has to be possible.
+    for sql in [
+        "SET PERSIST max_connections = 10",
+        "ALTER USER USER() IDENTIFIED BY 'x'",
+    ] {
+        assert!(
+            !matches!(classify(sql), StatementKind::Unsupported { .. }),
+            "{sql}"
+        );
+    }
+}

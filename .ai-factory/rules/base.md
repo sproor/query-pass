@@ -1,7 +1,5 @@
 # Project Base Rules
 
-> The repository had no code when this file was written, so these are starting conventions, not detected ones. Update them once real code sets a pattern.
-
 ## Naming Conventions
 
 - Files: `snake_case.rs` for Rust, `PascalCase.vue` for Vue components, `camelCase.ts` for other TypeScript

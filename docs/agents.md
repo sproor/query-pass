@@ -68,7 +68,11 @@ A small window shows the statement, the server and the tables, and says whether 
 - 2 queries of one agent at the same time, 4 of all agents together. One of the 4 places is kept for `Prod`
 - 3 questions from one agent waiting for you, 10 from all agents together
 
-An agent that asks for more is refused at once.
+What happens above a limit:
+
+- a longer result is cut, and the agent is told so
+- a query without a free place waits a few seconds and is then refused
+- one question too many, or too much SQL, is refused at once
 
 ## If something does not work
 

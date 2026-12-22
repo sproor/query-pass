@@ -136,9 +136,6 @@ mod tests {
     fn loaded(names: &[&str], rows: Vec<Vec<Option<&str>>>) -> Loaded {
         let columns = names.iter().map(|name| ResultColumn {
             name: (*name).to_owned(),
-            database: String::new(),
-            table: String::new(),
-            column: String::new(),
             ..ResultColumn::default()
         });
         let value =

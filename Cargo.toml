@@ -21,7 +21,7 @@ gtk = "0.19"
 keyring = "4.2"
 mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-ring"] }
 rmcp = "3.16"
-rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint", "functions"] }
 serde = { version = "1", features = ["derive"] }
 sqlparser = { version = "0.64", features = ["visitor", "derive-dialect"] }
 tauri = "2.13"

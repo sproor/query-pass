@@ -102,6 +102,7 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 - **UI to app:** typed Tauri commands. Each command converts its arguments and calls one use case.
 - **MCP to app:** `ipc` messages over the Unix socket.
 - **Use cases to the outside world:** ports passed in as generics.
+- **Limits of time:** an agent waits 3 minutes at most. The start of the app, the preparation, the answer of the user and the read each have their own limit, and a test in `src-tauri` adds them up. Work that needs longer goes on through the `Background` port.
 - **Approval:** a port. The use case awaits an answer; the Tauri adapter opens the window, applies the 2-minute limit and limits the number of open questions. The use case remembers refused statements for 10 minutes and does not ask about them again.
 
 ## Key Principles
@@ -115,147 +116,17 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 7. **Agent text is untrusted.** The approval window and the log render SQL and results as plain text, never as HTML.
 8. **Each window gets only the Tauri permissions it needs.** The approval window can answer a request and nothing else.
 
-## Code Examples
+## Where to Look
 
-Taken from the code. `// ...` stands for a part that was left out.
+The rules above live in a few files. Read them before you change anything near them.
 
-### A statement that can only be a read
-
-```rust
-// crates/domain/src/statement/read.rs
-
-/// A statement accepted by the allowlist as a plain read.
-///
-/// The fields are private, so [`ReadStatement::parse`] is the only way to get one.
-#[derive(Debug, Clone)]
-pub struct ReadStatement {
-    sql: String,
-    tables: Vec<TableRef>,
-    with_names: Vec<TableRef>,
-    explain: bool,
-}
-
-// ...
-
-            let source = Source::read(sql)?;
-            if let Some(problem) = tokens::findings(&source).into_iter().next() {
-                return Err(problem);
-            }
-
-            let statements = source.statements()?;
-            let [statement] = statements.as_slice() else {
-                return Err(match statements.len() {
-                    0 => StatementError::Empty,
-                    _ => StatementError::SeveralStatements,
-                });
-            };
-            let (query, explain) = match allowlist::read(statement)? {
-                Read::Query(query) => (query, false),
-                Read::Explain(query) => (query, true),
-            };
-            let findings = allowlist::check(query);
-            match findings.problems.into_iter().next() {
-                Some(problem) => Err(problem),
-                None => Ok(Self {
-                    sql: sql.to_owned(),
-                    tables: findings.tables,
-                    with_names: findings.with_names,
-                    explain,
-                }),
-            }
-```
-
-### A read that is cleared to run
-
-```rust
-// crates/domain/src/statement/cleared.rs
-
-/// A read that may be sent to a server on behalf of an agent.
-///
-/// The fields are private, so a production statement cannot get here without a decision.
-#[derive(Debug)]
-pub struct ClearedRead {
-    connection: Connection,
-    statement: CheckedRead,
-}
-
-// ...
-
-    /// `Local` runs without approval. Every other environment is refused here.
-    pub fn local(profile: &Profile, statement: CheckedRead) -> Result<Self, ClearanceError> {
-        if profile.connection.environment() != Environment::Local {
-            return Err(ClearanceError::ApprovalRequired);
-        }
-
-// ...
-
-    pub fn after_approval(
-        request: ApprovalRequest,
-        approval: Approval,
-    ) -> Result<Self, ClearanceError> {
-        match approval {
-            Approval::Approved => Ok(Self {
-                connection: request.connection,
-                statement: request.statement,
-            }),
-            Approval::Refused => Err(ClearanceError::RefusedByUser),
-            Approval::Expired => Err(ClearanceError::NoAnswer),
-            Approval::NotAsked => Err(ClearanceError::NotAsked),
-            Approval::TooMany => Err(ClearanceError::TooManyWaiting),
-        }
-    }
-```
-
-### A port in the domain, an adapter outside it
-
-```rust
-// crates/domain/src/ports/read_executor.rs
-
-/// Runs the reads of agents. It takes nothing but a [`ClearedRead`], so neither raw SQL nor an
-/// unapproved statement can get to a server through it.
-pub trait ReadExecutor {
-    /// Answers within 30 seconds, whatever the server does. Dropping the future stops the read.
-    /// `agent` counts for the number of reads that one agent may have at the same time.
-    fn read(
-        &self,
-        agent: AgentId,
-        read: &ClearedRead,
-        password: &Secret,
-    ) -> impl Future<Output = Result<ReadRows, ReadError>> + Send;
-}
-```
-
-`infrastructure::mysql::AgentReads` implements it. It cannot be handed raw SQL or an unapproved `Prod` query, because the trait takes a `ClearedRead`.
-
-### Nothing runs without a log entry
-
-```rust
-// crates/application/src/agent/mod.rs
-
-        let id = match store.open_entry(&entry).await {
-            Ok(id) => id,
-            Err(error) => return no_log(&error),
-        };
-
-// ...
-
-        // Asked first: nothing may start for an agent that has already given up.
-        let reply = match race(cancelled, answered).await {
-            First::Left(()) => {
-                let reply = Reply::refused(AgentOutcome::Cancelled, "The request was cancelled.");
-                reached.add_to(reply, entry.environment)
-            }
-            First::Right(reply) => reply,
-        };
-
-// ...
-
-        if let Err(error) = store.complete_entry(id, &completion, &reply.text).await {
-            return no_log(&error);
-        }
-```
-
-`answered` calls `reply`, which parses the statement, selects the profile, checks the views behind it, compares the tables with the server, refuses a query that goes around a mask, asks for approval on `Prod`, runs the query and masks the result, in that order.
+| File | What it shows |
+|------|---------------|
+| `crates/domain/src/statement/read.rs` | A statement that can only be a read. Its fields are private, and `ReadStatement::parse` is the only way to get one |
+| `crates/domain/src/statement/cleared.rs` | `ClearedRead`: `Local` runs without approval, every other environment needs the answer of the user to exactly this statement |
+| `crates/domain/src/ports/read_executor.rs` | A port. It takes nothing but a `ClearedRead`, so neither raw SQL nor an unapproved `Prod` query can get to a server through it. `infrastructure::mysql::AgentReads` implements it |
+| `crates/application/src/agent/mod.rs` | The order of an agent's request: open an entry in the log, parse the statement, select the connection, check the views behind it, compare the tables with the server, refuse a query that goes around a mask, ask for approval on `Prod`, run, mask, complete the entry, answer |
+| `crates/application/src/agent/recheck.rs` | Work that goes on after the agent has got its answer |
 
 ## Anti-Patterns
 

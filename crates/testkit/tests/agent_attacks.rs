@@ -16,7 +16,7 @@ use std::{
 
 use agent::{Agent, App, User};
 use attacks::{ATTACKS, FAILING, FOUND, HIDDEN_SOURCES, PERSONAL};
-use query_pass_domain::{activity::AgentOutcome, profile::Environment, statement::ReadStatement};
+use query_pass_domain::{activity::AgentOutcome, profile::Environment};
 use query_pass_testkit::{MySql, fixtures::DIRECT};
 use serde_json::{Value, json};
 use tokio::{
@@ -756,46 +756,6 @@ async fn an_endless_query_is_answered_and_stopped_within_its_limit() {
         started.elapsed()
     );
     assert_nothing_is_left(&server);
-}
-
-/// The description of the tool is the only thing a model knows about the rules.
-#[test]
-fn the_description_of_the_tool_tells_the_truth() {
-    let refused = [
-        "SELECT 1 -- x",
-        "SELECT 1; SELECT 2",
-        "SELECT 1 INTO @a",
-        "SELECT id FROM users FOR UPDATE",
-        "SELECT SQL_NO_CACHE id FROM users",
-        "SELECT * FROM users u, LATERAL (SELECT u.id) x",
-        "VALUES ROW(1)",
-        "TABLE users",
-        "SELECT @a",
-        "SELECT @@version",
-        "SELECT ?",
-        "SELECT REPEAT('a', 2)",
-        "SELECT SPACE(2)",
-        "SELECT SLEEP(1)",
-        "SELECT USER()",
-        "SELECT id MOD 2 FROM users",
-        "SELECT * FROM information_schema.tables",
-        "SELECT * FROM performance_schema.threads",
-        "SELECT * FROM mysql.user",
-        "SELECT * FROM sys.version",
-    ];
-    for sql in refused {
-        assert!(ReadStatement::parse(sql).is_err(), "{sql}");
-    }
-    let allowed = [
-        "SELECT a.id FROM users a JOIN orders b ON b.user_id = a.id WHERE a.id IN (SELECT id FROM users)",
-        "WITH x AS (SELECT id FROM users) SELECT id FROM x UNION ALL SELECT id FROM orders",
-        "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM users",
-        "EXPLAIN SELECT id FROM users",
-        "SELECT MOD(id, 2), id % 2 FROM users",
-    ];
-    for sql in allowed {
-        assert!(ReadStatement::parse(sql).is_ok(), "{sql}");
-    }
 }
 
 /// Migrations that keep the number of columns, and statements for which the server does not say

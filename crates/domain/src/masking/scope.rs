@@ -148,7 +148,7 @@ pub(super) fn find(columns: &Outputs, name: &str) -> Found {
         column
             .name
             .as_deref()
-            .is_some_and(|known| is_same(known, name))
+            .is_some_and(|known| known.eq_ignore_ascii_case(name))
     });
     match (same.next(), same.next()) {
         (Some(column), None) => Found::Column(column.clone()),
@@ -163,11 +163,6 @@ pub(super) fn find(columns: &Outputs, name: &str) -> Found {
             }
         }
     }
-}
-
-/// Column names never depend on case.
-fn is_same(left: &str, right: &str) -> bool {
-    left == right || left.eq_ignore_ascii_case(right)
 }
 
 impl Joined {
@@ -249,10 +244,7 @@ impl Joined {
                     (None, _) => true,
                     (Some(wanted), Some(database)) => same_table(database, wanted, table_names)?,
                     // MySQL can take `db.t.x` for a subquery or a `WITH` name `t`.
-                    (Some(_), None) if same_table(&source.name, name, table_names)? => {
-                        return Err(Doubt);
-                    }
-                    (Some(_), None) => false,
+                    (Some(_), None) => return Err(Doubt),
                 };
             if same && found.replace(source).is_some() {
                 return Err(Doubt);
@@ -295,7 +287,7 @@ fn merge(
             column
                 .name
                 .as_deref()
-                .is_some_and(|known| is_same(known, name))
+                .is_some_and(|known| known.eq_ignore_ascii_case(name))
         });
         match (same.next(), same.next()) {
             (Some((index, column)), None) if !column.invisible => Some(index),
@@ -334,6 +326,6 @@ fn common_names(first: &[Output], second: &[Output]) -> Option<Vec<String>> {
     };
     let (first, second) = (names(first)?, names(second)?);
     let mut common = first;
-    common.retain(|name| second.iter().any(|other| is_same(name, other)));
+    common.retain(|name| second.iter().any(|other| name.eq_ignore_ascii_case(other)));
     Some(common)
 }

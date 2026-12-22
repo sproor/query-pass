@@ -144,9 +144,6 @@ pub(super) fn describe_table(
     let columns: Vec<_> = columns.collect();
     let silent = columns.iter().map(|column| ResultColumn {
         name: column.name.clone(),
-        database: String::new(),
-        table: String::new(),
-        column: String::new(),
         ..ResultColumn::default()
     });
     let masking = decide(&plan.analysis, &silent.collect::<Vec<_>>(), rules, false);

@@ -226,6 +226,17 @@ async fn history_is_read_from_the_newest_and_can_be_searched() {
     );
     assert_eq!(storage.history("100%", None, 10).await.unwrap().len(), 4);
     assert!(storage.history("200%", None, 10).await.unwrap().is_empty());
+
+    let sql = "SELECT id FROM users WHERE city = 'Київ' OR city = 'KÖLN'";
+    let entry = HistoryEntry {
+        sql: sql.to_owned(),
+        ..all[0].entry.clone()
+    };
+    storage.add_to_history(&entry).await.unwrap();
+    for text in [sql, "Київ", "київ", "Köln", "CITY"] {
+        let found = storage.history(text, None, 10).await.unwrap();
+        assert_eq!(found.len(), 1, "{text}");
+    }
 }
 
 #[tokio::test]

@@ -58,7 +58,7 @@ impl HistoryStore for Storage {
             let mut statement = database.prepare(
                 "SELECT id, at, profile_id, profile_name, sql, outcome, error, environment
                  FROM history
-                 WHERE id < ?1 AND instr(lower(sql), ?2) > 0
+                 WHERE id < ?1 AND instr(lower_text(sql), ?2) > 0
                  ORDER BY id DESC LIMIT ?3",
             )?;
             let before = before.unwrap_or(i64::MAX);

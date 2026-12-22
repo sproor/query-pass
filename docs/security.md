@@ -10,7 +10,7 @@ query-pass keeps an AI agent from changing your data by accident, and keeps pers
 |---------|----------------|
 | An agent cannot change data | Only statements that are known to be reads are accepted. They then run in a read-only session and transaction, as a second lock |
 | You decide about `Prod` | Every query of an agent waits for you. No answer is a refusal |
-| Agents see masked values | Columns are found by their names. If the app is not sure where a value comes from, it hides it |
+| Agents see masked values | Columns are found by their names. For the built-in rules the type counts too: a flag `email_ok` or an amount is shown. Your own rules hide every type. If the app is not sure where a value comes from, it hides it |
 | Agents get no passwords | The part that agents talk to has none. Error texts that could hold values are replaced |
 | You can look back | Every request is in the log with the exact answer. Without the log nothing runs |
 

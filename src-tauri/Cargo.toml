@@ -29,8 +29,6 @@ tracing-subscriber.workspace = true
 tauri-build.workspace = true
 
 [dev-dependencies]
-# Only for the early probe of the desktop.
-notify-rust = "4.19"
 query-pass-testkit.workspace = true
 # `try_app` keeps its invented passwords in memory instead of the real keyring.
 keyring.workspace = true

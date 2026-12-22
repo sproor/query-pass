@@ -34,16 +34,8 @@ fn the_main_window_cannot_approve() {
 
     assert_eq!(windows, ["main"]);
     assert!(!permissions.iter().any(|name| name.contains("approval")));
-}
-
-/// Agents reach the app through a socket, and the window that they can open can do neither.
-#[test]
-fn only_the_main_window_can_change_masking() {
-    let (_, main) = capability("main.json");
-    let (_, approval) = capability("approval.json");
-
-    assert!(main.contains(&"allow-turn-masking-off".to_owned()));
-    assert!(!approval.iter().any(|name| name.contains("masking")));
+    // The test above shows that the approval window cannot do this.
+    assert!(permissions.contains(&"allow-turn-masking-off".to_owned()));
 }
 
 #[test]

@@ -146,9 +146,6 @@ fn text(value: &str) -> Value {
 fn result_column(name: &str) -> ResultColumn {
     ResultColumn {
         name: name.to_owned(),
-        database: String::new(),
-        table: String::new(),
-        column: String::new(),
         ..ResultColumn::default()
     }
 }

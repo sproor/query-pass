@@ -126,14 +126,13 @@ pub async fn serve(listener: UnixListener, user: u32, answers: impl Answers) {
         tokio::spawn(async move {
             let _place = place;
             tracing::debug!(connection = agent.0, "a program has connected");
-            Connection::new(stream, agent, answers).run().await;
+            Connection::new(agent, answers).run(stream).await;
             tracing::info!(connection = agent.0, "agent disconnected");
         });
     }
 }
 
 struct Connection<A> {
-    stream: Option<UnixStream>,
     agent: AgentId,
     answers: Arc<A>,
     is_named: bool,
@@ -144,9 +143,8 @@ struct Connection<A> {
 }
 
 impl<A: Answers> Connection<A> {
-    fn new(stream: UnixStream, agent: AgentId, answers: Arc<A>) -> Self {
+    fn new(agent: AgentId, answers: Arc<A>) -> Self {
         Self {
-            stream: Some(stream),
             agent,
             answers,
             is_named: false,
@@ -155,10 +153,7 @@ impl<A: Answers> Connection<A> {
         }
     }
 
-    async fn run(mut self) {
-        let Some(stream) = self.stream.take() else {
-            return;
-        };
+    async fn run(mut self, stream: UnixStream) {
         let (mut reader, writer) = stream.into_split();
         let writer = Writer::new(writer);
         let mut lines = Lines::new(MAX_REQUEST);

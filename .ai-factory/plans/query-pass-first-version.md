@@ -92,7 +92,7 @@ Checked on 2026-12-22 against the published sources of the named versions. Rows 
 | In `ON` MySQL sees only the two sides of the join, in `HAVING` not every inner column, and `ORDER BY` behind a query in parentheses sees the tables of that query. A name can then mean a masked outer column, whose value ends up in an error text | experiment, found by the second attack | The text of a server error does not depend on the analysis any more (Task 11) |
 | MySQL can take a name in a `WITH` definition for a real view of that name when an inner `WITH` gives one of its names again | experiment, found by the second attack | The gate checks every view of the catalog whose name stands in the statement (Task 11) |
 | `SHOW ... WHERE` runs `(TABLE view)`, and `EXPLAIN` of a change runs subqueries to plan them, stored functions in views included | experiment, found by the second attack | Only simple conditions run without a confirmation (Task 8) |
-| Errors 1051, 1052, 1054, 1055, 1064, 1066, 1111, 1115, 1146, 1176, 1191, 1222, 1241, 1242, 1248, 1253, 1305, 1582 and 3579 name only parts of the statement. 1411 quotes a value, 1690 can hold a worked out one, 1142 names the login and its computer | experiment, `masking_on_server.rs` | The list for agents (Task 11) |
+| Errors 1051, 1052, 1054, 1055, 1060, 1064, 1066, 1111, 1115, 1140, 1146, 1176, 1191, 1222, 1235, 1241, 1242, 1248, 1253, 1305, 1582, 3579 and 3593 name only parts of the statement. 1411 quotes a value, 1690 can hold a worked out one, 1142 names the login and its computer | experiment, `masking_on_server.rs` | The list for agents (Task 11) |
 | `EXPLAIN` of a view needs `SHOW VIEW` on it and `SELECT` on the tables under it, otherwise error 1345 | experiment | The first is part of the choice of the profile (Task 8), the second is not |
 | `mysql_async` runs its `setup` list from last to first | `src/conn/mod.rs`, `run_setup_commands` | Session preparation is done by explicit calls, not by that list |
 | `mysql_async` 0.37 has `prefer_socket` on by default. After a TCP connection it reads `@@socket` and silently reconnects to that path on **this** computer if the same login works there. There is no check that the address is local | `src/opts/mod.rs`, `src/conn/mod.rs` `reconnect_via_socket_if_needed` | Through a tunnel this can be another server. The option is switched off (Task 15) |
@@ -214,7 +214,7 @@ Result: an empty app window opens, tests can start their own MySQL, and the risk
   - If a fact is wrong: update "Verified Facts" and the tasks that rely on it before going on
 
 - [x] **Task 5: Check of the background process and the approval window** (short experiment)
-  - Files: `src-tauri/examples/approval_probe.rs`
+  - Files: `src-tauri/examples/approval_probe.rs`, deleted when the app itself was there
   - Do: start Tauri with no windows and a tray icon, keep it alive by preventing exit when the last window closes, and after 10 seconds create a small window and send a critical desktop notification. Try it with the `libappindicator` and `linux-ksni` tray features. It ends by itself after a minute.
   - Result: the probe runs, stays alive without windows and reports each window and tray event. Whether it looks right is checked by the user at the end, with four questions: does the window open in front, does it get focus, does a click on the notification bring it back when covered, does the tray icon appear
   - Depends on: 1
@@ -224,7 +224,7 @@ Result: an empty app window opens, tests can start their own MySQL, and the risk
   - Until the user's check, build Task 24 on what the sources say: a new window plus a critical notification. If the window then stays behind: try running the app through XWayland (`GDK_BACKEND=x11`), where "keep above" works, and ask the user to choose
 
 - [x] **Task 6: Check of the agents' waiting time** (short experiment)
-  - Files: `crates/mcp/examples/slow_tool.rs`
+  - Files: `crates/mcp/examples/slow_tool.rs`, deleted when the MCP server itself was there
   - Do: an `rmcp` stdio server with one tool that answers after 150 seconds, reports progress every 10 seconds when the client gave a progress token, and logs cancellation through `RequestContext::ct`. Connect it to Claude Code and to Codex through temporary configuration (`claude -p --mcp-config <file>`, `codex exec -c ...`), without changing the user's own settings, first with default settings, then with `tool_timeout_sec = 180` for Codex.
   - Result: known settings for both agents, and whether each one tells the server when it gives up
   - Depends on: 1
@@ -319,7 +319,7 @@ Result: the user adds a connection in the app and sees which tables it can read 
 
 - [x] **Task 14: SSH tunnels**
   - Files: `crates/domain/src/ports/tunnel.rs`, `crates/infrastructure/src/ssh/{mod.rs,command.rs,tunnel.rs,manager.rs}`, `crates/infrastructure/tests/fake_ssh.sh`
-  - Do: run the system `ssh` with `-N -L 127.0.0.1:<free port>:<host>:<port>`, `BatchMode=yes`, `ExitOnForwardFailure=yes`, `ConnectTimeout=10`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `ControlMaster=no`, `ControlPath=none`. Host key checking is never changed. The tunnel target can be a name from `~/.ssh/config`. Up to 5 attempts with a new port if it is taken. A tunnel counts as open only when this very `ssh` process listens on the port; a successful connection does not prove it, because another program could have taken the port and would get the password. One tunnel per connection, opened on first use, closed after 10 idle minutes and on exit. When `ssh` ends, the next query opens a new one. An unknown host key gives an error with the `ssh` command the user should run once.
+  - Do: run the system `ssh` with `-N -L 127.0.0.1:<free port>:<host>:<port>`, `BatchMode=yes`, `ExitOnForwardFailure=no` (the user's configuration can have forwards of its own), `ConnectTimeout=10`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `ControlMaster=no`, `ControlPath=none`. Host key checking is never changed. The tunnel target can be a name from `~/.ssh/config`. Up to 5 attempts with a new port if it is taken. A tunnel counts as open only when this very `ssh` process listens on the port; a successful connection does not prove it, because another program could have taken the port and would get the password. One tunnel per connection, opened on first use, closed after 10 idle minutes and on exit. When `ssh` ends, the next query opens a new one. An unknown host key gives an error with the `ssh` command the user should run once.
   - Result: `Tunnels::address_for(connection)` returns a working local address or a clear reason
   - Depends on: 12
   - Tests: exact arguments, with no password in them; with a fake `ssh` script: taken port, early exit, slow start, death in the middle, unknown host key; two queries at once share one tunnel

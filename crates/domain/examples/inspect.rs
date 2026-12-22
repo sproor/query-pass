@@ -69,9 +69,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     if analysis.has_rare_form && rules.touches_masked(&analysis) {
         println!("a rare form next to a masked column: only literals and COUNT are shown");
     }
-    if rules.touches_masked(&analysis) {
-        println!("error texts of the server are hidden");
-    }
     let Some(origins) = &analysis.columns else {
         println!("the result columns are not certain: everything is masked");
         return Ok(());
@@ -80,9 +77,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let columns: Vec<_> = (1..=origins.len())
         .map(|number| ResultColumn {
             name: number.to_string(),
-            database: String::new(),
-            table: String::new(),
-            column: String::new(),
             ..ResultColumn::default()
         })
         .collect();

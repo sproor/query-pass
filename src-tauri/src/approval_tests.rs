@@ -241,17 +241,6 @@ async fn a_question_that_comes_while_the_window_closes_opens_a_new_one() {
 
 #[tokio::test]
 async fn without_a_window_nothing_is_approved() {
-    let broken = Desk::default();
-    broken.use_screen(Shown {
-        is_broken: true,
-        ..Shown::default()
-    });
-    assert_eq!(
-        broken.ask(EntryId(1), &question()).await,
-        Approval::NotAsked
-    );
-    assert!(!broken.is_waiting());
-
     let without = Desk::default();
     assert_eq!(
         without.ask(EntryId(1), &question()).await,

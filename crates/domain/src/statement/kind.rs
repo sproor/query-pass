@@ -133,6 +133,9 @@ fn read(sql: &str) -> StatementKind {
         }
     };
     match statements.as_slice() {
+        [Statement::Set(_)] if is_set_that_lasts(&source) => StatementKind::Unsupported {
+            reason: StatementError::SetThatLasts,
+        },
         [statement] => of_statement(statement, in_text),
         // A lone `/*! ... */` is a statement for MySQL.
         [] if in_text.contains(&StatementError::ExecutableComment) => {
@@ -216,6 +219,18 @@ fn plain_words(source: &Source<'_>) -> Vec<String> {
             _ => None,
         });
     words.collect()
+}
+
+/// `SET GLOBAL` and `SET PASSWORD = 'x'`. All other forms that the parser reads end with their
+/// connection.
+fn is_set_that_lasts(source: &Source<'_>) -> bool {
+    let words = plain_words(source);
+    let mut words = words.iter().map(String::as_str);
+    words.next() == Some("SET")
+        && match words.next() {
+            Some("PASSWORD" | "GLOBAL" | "@@GLOBAL") => true,
+            _ => words.any(|word| ["GLOBAL", "@@GLOBAL"].contains(&word)),
+        }
 }
 
 /// A change with everything known about it, or without needs if the server runs more than the app
@@ -343,6 +358,16 @@ fn show(source: &Source<'_>, mut in_text: Vec<StatementError>) -> StatementKind 
         }
         Shown::Database(database) => (Vec::new(), database),
     };
+    let is = |index: usize, name: &str| tokens.get(index).is_some_and(|t| is_word(t, &[name]));
+    let names_accounts = (is(1, "GRANTS") && is(2, "FOR")) || (is(1, "CREATE") && is(2, "USER"));
+    if names_accounts && filter.is_empty() {
+        // The sign between the two parts of an account: 'app_user'@'%'.
+        in_text.retain(|finding| {
+            !matches!(finding, StatementError::UserVariable(_))
+                && *finding != StatementError::Token("@".to_owned())
+        });
+    }
+    let has_hidden_code = in_text.contains(&StatementError::ExecutableComment);
     match worst(in_text) {
         None => StatementKind::Inspection {
             needs,
@@ -352,7 +377,10 @@ fn show(source: &Source<'_>, mut in_text: Vec<StatementError>) -> StatementKind 
         Some(reason) if reason.effect() == Effect::Unproven => {
             StatementKind::UnprovenRead { needs, reason }
         }
-        Some(_) => StatementKind::Change(Change::default().warn(Warning::HiddenCode)),
+        Some(_) if has_hidden_code => {
+            StatementKind::Change(Change::default().warn(Warning::HiddenCode))
+        }
+        Some(_) => StatementKind::Change(Change::default()),
     }
 }
 

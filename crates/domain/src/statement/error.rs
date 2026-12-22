@@ -17,6 +17,8 @@ pub enum StatementError {
     SeveralStatements,
     #[error("every statement has its own connection and commits by itself, so this has no effect")]
     SessionStatement,
+    #[error("this form of SET is not supported here: use SET PERSIST or ALTER USER")]
+    SetThatLasts,
     #[error("only SELECT and plain EXPLAIN are allowed")]
     NotARead,
     #[error("comments are not allowed")]
@@ -117,6 +119,7 @@ impl StatementError {
             | Self::Internal
             | Self::SeveralStatements
             | Self::SessionStatement
+            | Self::SetThatLasts
             | Self::NotARead
             | Self::ExecutableComment
             | Self::Character(_)

@@ -221,6 +221,7 @@ fn refuses_into_and_locks_at_every_level() {
         "(SELECT 1 FROM t FOR UPDATE) UNION SELECT 1",
         "SELECT 1 FROM t LOCK IN SHARE MODE",
         "SELECT 1 INTO a",
+        "SELECT 1 INTO @a",
         "SELECT 1 INTO OUTFILE '/tmp/x'",
         "SELECT 1 INTO DUMPFILE '/tmp/x'",
         "SELECT 1 FROM t INTO OUTFILE '/tmp/x'",
@@ -328,6 +329,7 @@ fn refuses_system_databases() {
         database("Information_Schema")
     );
     refuse("SELECT * FROM sys.processlist");
+    refuse("SELECT * FROM sys.version");
     refuse("SELECT * FROM app_db.users JOIN performance_schema.threads");
     accept("SELECT * FROM mysql_backup.user");
 }

@@ -50,14 +50,14 @@ It solves two problems:
 - If the app is closed, the MCP server starts it in the background. It looks for the app only in its own directory.
 - Everything from a database stands apart from the words of the app in an answer, with a note that it is data and not instructions.
 - At most 32 KB of SQL, 500 rows, 4096 columns and 30 seconds per query. At most 2 queries of one agent and 4 of all run at the same time, and one place of the 4 is kept for approved queries.
-- Before a query runs, its tables are compared with the server. If they have changed, the app reads the structure again.
+- Before a query runs, its tables are compared with the server. If they have changed, the app reads the structure again. A slow server gets the time it needs in the background, and the agent asks once more.
 - After "Quit" agents cannot start the app until the user opens it again.
 - Agents never receive passwords or connection secrets.
 - Claude Code and Codex are the supported agents.
 
 ### Masking of personal data
 
-- Columns holding personal data (names, emails, phones, addresses, tokens) are masked in agent results by default. Columns are chosen by name rules that apply to every database, with exceptions for single columns. Both lists are editable.
+- Columns holding personal data (names, emails, phones, addresses, tokens) are masked in agent results by default. Columns are chosen by name rules that apply to every database, with exceptions for single columns. Both lists are editable. The type of a column corrects only the built-in rules with a `*`: flags, amounts, times of events and numeric ids are shown.
 - A masked email looks like `i***@***.com`, a name like `I***`, a phone like `***42`. Addresses, tokens, passwords, computed values and values of unclear origin become `[masked]`.
 - Email addresses are masked by value as well, in every text that an agent receives, together with the unbroken piece of text around them.
 - Only the user can switch masking off, in the app, for 30 minutes. It then switches itself back on.

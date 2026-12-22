@@ -17,7 +17,7 @@ use std::{
 };
 
 use query_pass_domain::ports::StoreError;
-use rusqlite::Connection;
+use rusqlite::{Connection, functions::FunctionFlags};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
@@ -88,6 +88,11 @@ impl Storage {
         connection.pragma_update(None, "foreign_keys", true)?;
         // Deleted answers can hold personal data, so they are overwritten.
         connection.pragma_update(None, "secure_delete", true)?;
+        // The `lower` of SQLite knows only the letters of ASCII.
+        let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+        connection.create_scalar_function("lower_text", 1, flags, |context| {
+            Ok(context.get::<String>(0)?.to_lowercase())
+        })?;
         migrations::migrate(&mut connection)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),

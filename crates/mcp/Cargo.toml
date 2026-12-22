@@ -29,7 +29,3 @@ tokio = { workspace = true, features = ["test-util"] }
 [[bin]]
 name = "query-pass-mcp"
 path = "src/main.rs"
-
-[[example]]
-name = "slow_tool"
-test = true
