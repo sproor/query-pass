@@ -298,3 +298,32 @@ test('says what is missing and offers to pick a connection', async () => {
   await flushPromises()
   expect(sent('prepare_query').at(-1)).toMatchObject({ request: { profile: 'a' } })
 })
+
+test('a check that ends late does not repeat another statement', async () => {
+  await show()
+  let end: (value: unknown) => void = () => {}
+  answers.check_connection = () => new Promise((resolve) => (end = resolve))
+  prepared({ kind: 'unknownTables', tables: ['app_db.nwe'], unchecked: [] } as Prepared)
+  await click('Run on Prod')
+  await click('Check Prod connections again')
+  const change = {
+    id: 5,
+    target,
+    sql: 'UPDATE stock SET amount = amount - 1',
+    reason: 'change',
+    doubt: null,
+    warnings: [],
+  }
+  prepared({ kind: 'confirm', confirmation: change } as Prepared)
+  answers.confirm_query = () => new Promise(() => {})
+  await click('Run on Prod')
+  await runInDialog()
+  const before = sent('prepare_query').length
+
+  end({ serverVersion: '8', serverIsReadOnly: false, tables: [] })
+  await flushPromises()
+
+  expect(sent('prepare_query')).toHaveLength(before)
+  expect(sent('close_result')).toHaveLength(0)
+  expect(view.find('dialog').exists()).toBe(false)
+})

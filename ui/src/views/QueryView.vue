@@ -340,6 +340,7 @@ async function save(tab: Tab, run: string) {
 /** Reads the rights of every connection here again and repeats the statement. */
 async function recheck(tab: Tab) {
   checking.value = true
+  const { request, panel } = tab
   const asked = tab.request?.environment ?? environment.value
   const here = connections.value.filter((c) => c.settings.environment === asked)
   const failures: string[] = []
@@ -354,7 +355,11 @@ async function recheck(tab: Tab) {
   await loadConnections()
   await loadStructure()
   checking.value = false
-  return again(tab, {})
+  // Meanwhile the user can have run something else here. Repeating that would stop it, and could
+  // make a change twice.
+  if (tab.request === request && tab.panel === panel && tabs.value.includes(tab)) {
+    return again(tab, {})
+  }
 }
 
 function rowCount(tab: Tab) {
