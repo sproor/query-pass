@@ -267,7 +267,7 @@ Result: `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` print
 
 Result: the user adds a connection in the app and sees which tables it can read and change.
 
-- [ ] **Task 12: Local storage**
+- [x] **Task 12: Local storage**
   - Files: `crates/domain/src/ports/{connection_store.rs,catalog_store.rs,history_store.rs,settings_store.rs}`, `crates/infrastructure/src/sqlite/{mod.rs,migrations.rs,connections.rs,catalogs.rs,history.rs,settings.rs}`, `crates/infrastructure/src/sqlite/migrations/0001_init.sql`
   - Do: one SQLite file in `$XDG_DATA_HOME/query-pass/`, directory mode 0700, file mode 0600, WAL. Tables for connections without passwords, remembered structure, masking rules and exceptions, editor tabs, history. Calls run on a blocking thread. A database from a newer app version is refused with a clear message.
   - Result: settings survive a restart
@@ -276,7 +276,7 @@ Result: the user adds a connection in the app and sees which tables it can read 
   - Verify: `cargo test -p query-pass-infrastructure sqlite`
   - Logging: `INFO` on migration, `ERROR` on failure with the operation name
 
-- [ ] **Task 13: Passwords in the keyring**
+- [x] **Task 13: Passwords in the keyring**
   - Files: `crates/domain/src/ports/secret_store.rs`, `crates/domain/src/profile/secret.rs`, `crates/infrastructure/src/keyring/mod.rs`
   - Do: `keyring` 4.2 with its default Secret Service store, called on a blocking thread. A `Secret` type whose `Debug` prints `***`. Saving a connection writes the password first; if the settings then fail, the password is removed. A locked or missing keyring gives its own error.
   - Result: `SecretStore` with get, set, delete
@@ -285,7 +285,7 @@ Result: the user adds a connection in the app and sees which tables it can read 
   - Verify: `cargo test -p query-pass-infrastructure keyring`; a manual test marked `#[ignore]` writes, reads and deletes a sample entry in the real keyring
   - Logging: `DEBUG` with the operation and the connection id only
 
-- [ ] **Task 14: SSH tunnels**
+- [x] **Task 14: SSH tunnels**
   - Files: `crates/domain/src/ports/tunnel.rs`, `crates/infrastructure/src/ssh/{mod.rs,command.rs,tunnel.rs,manager.rs}`, `crates/infrastructure/tests/fake_ssh.sh`
   - Do: run the system `ssh` with `-N -L 127.0.0.1:<free port>:<host>:<port>`, `BatchMode=yes`, `ExitOnForwardFailure=yes`, `ConnectTimeout=10`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `ControlMaster=no`, `ControlPath=none`. Host key checking is never changed. The tunnel target can be a name from `~/.ssh/config`. Up to 5 attempts with a new port if it is taken. One tunnel per connection, opened on first use, closed after 10 idle minutes and on exit. When `ssh` ends, the next query opens a new one. An unknown host key gives an error with the `ssh` command the user should run once.
   - Result: `Tunnels::address_for(connection)` returns a working local address or a clear reason

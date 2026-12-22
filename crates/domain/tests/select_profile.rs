@@ -377,3 +377,34 @@ fn saved_settings_are_checked_again_when_they_are_read() {
     saved["environment"] = "local".into();
     assert!(serde_json::from_value::<Connection>(saved).is_err());
 }
+
+#[test]
+fn a_tunnel_cannot_be_an_option_of_ssh() {
+    let through = |tunnel: &str| {
+        Connection::new(ConnectionSettings {
+            tunnel: Some(tunnel.to_owned()),
+            ..settings("tunnel", Prod)
+        })
+    };
+
+    for tunnel in [
+        "-oProxyCommand=touch /tmp/x",
+        "-F/tmp/x",
+        "",
+        "gate.example.com ls",
+        "a\nb",
+    ] {
+        assert_eq!(
+            through(tunnel),
+            Err(ConnectionError::InvalidTunnel),
+            "{tunnel}"
+        );
+    }
+    for tunnel in [
+        "gate",
+        "app_user@gate.example.com",
+        "ssh://gate.example.com:2222",
+    ] {
+        assert!(through(tunnel).is_ok(), "{tunnel}");
+    }
+}

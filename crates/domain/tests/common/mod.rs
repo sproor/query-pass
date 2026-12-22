@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, reason = "helpers of tests")]
 
 use query_pass_domain::{
-    profile::{Connection, ConnectionSettings, Environment, Profile, ProfileId},
+    profile::{Connection, ConnectionSettings, Environment, Profile, ProfileId, Tls},
     schema::{Catalog, Column, Database, Table, TableNames, View},
     statement::Right,
 };
@@ -73,6 +73,7 @@ pub fn settings(name: &str, environment: Environment) -> ConnectionSettings {
         port: 3306,
         user: "app_user".to_owned(),
         tunnel: None,
+        tls: Tls::Off,
         available_to_agents: true,
     }
 }

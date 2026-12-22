@@ -1,7 +1,5 @@
 //! Adapters for the ports declared in the domain.
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn crate_builds() {}
-}
+pub mod keyring;
+pub mod sqlite;
+pub mod ssh;

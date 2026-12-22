@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,17 @@ pub enum Environment {
     Local,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tls {
+    #[default]
+    Off,
+    /// The certificate must be signed by a well-known authority.
+    Required,
+    /// The certificate must be signed by the authority in this file.
+    RequiredWithCa(PathBuf),
+}
+
 /// What the user enters, except the password.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionSettings {
@@ -33,6 +44,8 @@ pub struct ConnectionSettings {
     /// Where `ssh` connects to: a host or a name from `~/.ssh/config`.
     pub tunnel: Option<String>,
     #[serde(default)]
+    pub tls: Tls,
+    #[serde(default)]
     pub available_to_agents: bool,
 }
 
@@ -42,6 +55,8 @@ pub enum ConnectionError {
     NotThisComputer,
     #[error("Local is only for a server on this computer, and a tunnel leads to another one")]
     LocalThroughTunnel,
+    #[error("the tunnel must be a host or a name from ~/.ssh/config, like user@gate.example.com")]
+    InvalidTunnel,
 }
 
 /// Settings that passed the check. The field is private, so an unchecked `Local` cannot exist.
@@ -58,6 +73,16 @@ impl Connection {
             if !["127.0.0.1", "::1", "localhost"].contains(&settings.host.as_str()) {
                 return Err(ConnectionError::NotThisComputer);
             }
+        }
+        // `ssh` would take a name with a dash at the start for an option, and options can run
+        // programs.
+        let is_name = |name: &String| {
+            !name.is_empty()
+                && !name.starts_with('-')
+                && !name.contains(|c: char| c.is_whitespace() || c.is_control())
+        };
+        if !settings.tunnel.as_ref().is_none_or(is_name) {
+            return Err(ConnectionError::InvalidTunnel);
         }
         Ok(Self(settings))
     }

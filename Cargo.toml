@@ -19,7 +19,7 @@ query-pass-testkit = { path = "crates/testkit" }
 keyring = "4.2"
 mysql_async = "0.37"
 rmcp = "3.16"
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 sqlparser = { version = "0.64", features = ["visitor", "derive-dialect"] }
 tauri = "2.13"
