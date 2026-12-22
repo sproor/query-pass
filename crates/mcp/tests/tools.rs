@@ -13,8 +13,7 @@ use std::{
 };
 
 use query_pass_ipc::{
-    Call, Environment, Reply, ReplyBody, Request, RequestBody, VERSION, WireError, encode,
-    read_request,
+    Call, Environment, Reply, ReplyBody, Request, RequestBody, WireError, encode, read_request,
 };
 use query_pass_mcp::{app::App, server::QueryPass};
 use rmcp::{
@@ -60,11 +59,7 @@ impl FakeApp {
                         let Some(body) = script(&request) else {
                             continue;
                         };
-                        let reply = Reply {
-                            version: VERSION,
-                            id: Some(request.id),
-                            body,
-                        };
+                        let reply = Reply::new(Some(request.id), body);
                         writer.write_all(&encode(&reply).unwrap()).await.unwrap();
                     }
                 });

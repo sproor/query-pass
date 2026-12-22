@@ -1,13 +1,25 @@
 use serde::{Deserialize, Serialize};
 
+use crate::VERSION;
+
 /// From an agent to the app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    pub version: u32,
+    pub version: String,
     /// Chosen by the sender. It means nothing on any other connection.
     pub id: u64,
     pub body: RequestBody,
+}
+
+impl Request {
+    pub fn new(id: u64, body: RequestBody) -> Self {
+        Self {
+            version: VERSION.to_owned(),
+            id,
+            body,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,10 +62,20 @@ pub enum Environment {
 /// From the app to an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reply {
-    pub version: u32,
+    pub version: String,
     /// `None` if the id of the request could not be read.
     pub id: Option<u64>,
     pub body: ReplyBody,
+}
+
+impl Reply {
+    pub fn new(id: Option<u64>, body: ReplyBody) -> Self {
+        Self {
+            version: VERSION.to_owned(),
+            id,
+            body,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +95,10 @@ pub enum ReplyBody {
 pub enum WireError {
     #[error("The app could not read the request.")]
     Unreadable,
-    #[error("query-pass and query-pass-mcp have different versions. Restart both.")]
+    #[error(
+        "query-pass and query-pass-mcp have different versions, probably after an update. Ask the \
+         user to quit query-pass from its tray icon and to restart this agent."
+    )]
     Version,
     #[error("The request is longer than 1 MiB.")]
     TooLong,

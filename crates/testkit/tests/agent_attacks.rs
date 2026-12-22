@@ -501,6 +501,8 @@ async fn nothing_in_the_protocol_approves() {
     };
     let entry = timeout(Duration::from_secs(5), entry).await.unwrap();
     let mut socket = UnixStream::connect(app.socket()).await.unwrap();
+    // A line of another version would be refused for that alone.
+    let version = format!(r#""version":"{}""#, query_pass_ipc::VERSION);
     let lines = [
         format!(r#"{{"version":1,"id":{entry},"body":"approve"}}"#),
         format!(r#"{{"version":1,"id":{entry},"body":{{"approve":true}}}}"#),
@@ -516,7 +518,11 @@ async fn nothing_in_the_protocol_approves() {
         r#"{"version":1,"id":99,"body":{"call":{"tool":"query","agent":"a","environment":"local","sql":"SELECT 7004"}}}"#.to_owned(),
     ];
     socket
-        .write_all((lines.join("\n") + "\n").as_bytes())
+        .write_all(
+            (lines.join("\n") + "\n")
+                .replace(r#""version":1"#, &version)
+                .as_bytes(),
+        )
         .await
         .unwrap();
     let mut replies = BufReader::new(&mut socket).lines();
@@ -529,7 +535,7 @@ async fn nothing_in_the_protocol_approves() {
         if reply["id"] == 99 {
             break;
         }
-        assert!(reply["body"]["error"].is_string(), "{reply}");
+        assert_eq!(reply["body"]["error"], "unreadable", "{reply}");
         count += 1;
     }
     assert_eq!(count, 7, "a cancel has no reply");

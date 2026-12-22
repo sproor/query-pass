@@ -11,8 +11,9 @@ pub use codec::{Broken, Lines, TooLong, encode, read_reply, read_request};
 pub use message::{Call, Environment, Reply, ReplyBody, Request, RequestBody, WireError};
 pub use path::{NoRuntimeDir, socket_path};
 
-/// Raised when an older partner would misunderstand a message.
-pub const VERSION: u32 = 1;
+/// Both programs come in one package, so they have the same version. After an update the old one
+/// can still run, with the old rules.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The longest line the app reads.
 pub const MAX_REQUEST: usize = 1024 * 1024;
 /// The longest line the MCP binary reads. An answer holds up to 1 MiB of values, and a character

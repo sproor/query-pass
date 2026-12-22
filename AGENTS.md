@@ -15,8 +15,6 @@ query-pass is a local Linux desktop app that runs SQL against several MySQL logi
 
 ## Project Structure
 
-Done so far: the safety rules in `crates/domain`, the connections, the user's own queries with confirmation, history and export, the queries of agents with approval, masking and a log, and the MCP server. The package and the documentation come next.
-
 ```
 query-pass/
 ├── crates/
@@ -26,11 +24,12 @@ query-pass/
 │   ├── ipc/              # Messages between the app and the MCP binary
 │   ├── mcp/              # `query-pass-mcp`, the stdio MCP server
 │   └── testkit/          # Disposable MySQL servers with sample data, for tests only
-├── src-tauri/            # Desktop app
+├── src-tauri/            # Desktop app, its windows, the socket for agents and the package
 ├── ui/                   # Vue frontend
-├── docs/                 # For users
-├── scripts/              # Repository checks: layer rules, no real addresses. `try-app.sh` opens the app
-├── .github/workflows/    # The same checks and all tests on GitHub Actions
+├── docs/                 # For users, with screenshots of invented data
+├── scripts/              # Repository checks, the package, the app with sample data
+├── .github/workflows/    # The same checks and all tests; a draft release for a version tag
+├── README.md             # For users
 ├── .ai-factory/          # Project context for AI agents
 │   ├── config.yaml       # AI Factory settings
 │   ├── DESCRIPTION.md    # Product specification and tech stack
@@ -55,13 +54,17 @@ After cloning, restore the skills with `npx skills install`.
 | `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` | Shows what the rules make of an agent's statement |
 | `cargo test --workspace` | Runs all Rust tests; they start their own MySQL |
 | `QUERY_PASS_FUZZ_ROUNDS=15000 QUERY_PASS_FUZZ_SEED=7 cargo test -p query-pass-testkit --test random_queries` | A long comparison of the masking with a real server. Run it on several seeds after a change in `crates/domain/src/masking` |
+| `scripts/build-deb.sh` | Builds the package and checks its contents |
 | `scripts/check-layers.sh` | Checks the dependency rules from `ARCHITECTURE.md` |
 
 ## Documentation
 
 | File | Purpose |
 |------|---------|
-| docs/agents.md | How to connect Claude Code and Codex |
+| README.md | What the app is, installation, first steps |
+| docs/connections.md | Connections, tunnels, choice of a login, building from source |
+| docs/agents.md | Claude Code and Codex, approval, limits |
+| docs/security.md | What the app protects from, what it does not, where the data is |
 
 ## AI Context Files
 

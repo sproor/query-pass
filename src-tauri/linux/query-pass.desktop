@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=query-pass
+Comment={{comment}}
+Exec={{exec}}
+Icon={{icon}}
+Terminal=false
+Categories={{categories}}
+Keywords=MySQL;SQL;database;
+StartupNotify=true
+StartupWMClass=query-pass

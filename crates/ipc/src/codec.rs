@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 use crate::{Reply, Request, VERSION, WireError};
 
@@ -76,7 +77,7 @@ fn read<T: DeserializeOwned>(line: &[u8]) -> Result<T, Broken> {
     /// What every version must keep.
     #[derive(Deserialize)]
     struct Head {
-        version: Option<u32>,
+        version: Option<Value>,
         id: Option<u64>,
     }
 
@@ -90,7 +91,7 @@ fn read<T: DeserializeOwned>(line: &[u8]) -> Result<T, Broken> {
     };
     // Looked at first: a message of another version may have another form.
     match head.version {
-        Some(VERSION) => {}
+        Some(version) if version == VERSION => {}
         Some(_) => return Err(broken(WireError::Version)),
         None => return Err(broken(WireError::Unreadable)),
     }

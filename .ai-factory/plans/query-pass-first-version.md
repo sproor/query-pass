@@ -494,25 +494,25 @@ Result: Claude Code and Codex query the databases through the app.
 
 Result: the app is installed as a normal package and can be published.
 
-- [ ] **Task 31: Package**
-  - Files: `src-tauri/tauri.conf.json`, `src-tauri/icons/`, `src-tauri/linux/query-pass.desktop`, `scripts/build-deb.sh`
-  - Do: a `.deb` with `query-pass` and `query-pass-mcp` in `/usr/bin`, a menu entry and icons. After an upgrade, an older running app and a newer MCP binary notice the version difference and ask for a restart.
+- [x] **Task 31: Package**
+  - Files: `src-tauri/tauri.conf.json`, `src-tauri/icons/`, `src-tauri/linux/query-pass.desktop`, `scripts/build-deb.sh`, `crates/ipc/src/{message.rs,codec.rs}`
+  - Do: a `.deb` with `query-pass` and `query-pass-mcp` in `/usr/bin`, a menu entry and icons. The library of the tray icon is loaded at run time, so it is named in the dependencies by hand. Every message on the socket carries the version of the package. After an upgrade, an older running app and a newer MCP binary notice the version difference and ask for a restart.
   - Result: `query-pass_<version>_amd64.deb`
   - Depends on: 28
   - Tests: the script checks the package contents and that both binaries start with `--version`
   - Verify: `scripts/build-deb.sh`; the contents are checked with `dpkg-deb`. Installing and removing it is in "Checks by the User"
   - Logging: the package writes logs to the user journal through the app's stderr, `INFO` by default
 
-- [ ] **Task 32: Release build on GitHub Actions**
-  - Files: `.github/workflows/release.yml`
-  - Do: on a version tag, run all checks, build the `.deb` on `ubuntu-24.04` and attach it with a SHA-256 sum to a **draft** release. The user publishes it.
+- [x] **Task 32: Release build on GitHub Actions**
+  - Files: `.github/workflows/{release.yml,check.yml}`, `scripts/install-build-packages.sh`
+  - Do: on a version tag, run all checks, build the `.deb` on `ubuntu-24.04` and attach it with a SHA-256 sum to a **draft** release. The user publishes it. Only the job that makes the draft may write, and it runs no code of the project. Actions are pinned to commits.
   - Result: a repeatable release
   - Depends on: 3, 31
   - Tests: the workflow runs the same scripts as locally
   - Verify: the build steps run locally; the first tag is the user's step and gives a draft with the package
   - Logging: standard workflow output
 
-- [ ] **Task 33: Documentation**
+- [x] **Task 33: Documentation**
   - Files: `README.md`, `docs/{connections.md,agents.md,security.md}`, `AGENTS.md`
   - Do: through `/aif-docs`. The README covers what the app does, installation, the first connection, and agent setup for Claude Code and Codex with the waiting time. `security.md` states the limits openly: an agent with a shell under the user's account can bypass the app; a guess in `WHERE` is possible; part of a masked value is visible; in JSON and free text only email addresses are recognised; with masking off, the log keeps the real values for 30 days in a file only the user can read. Update `AGENTS.md` to the real structure. Screenshots only with sample data.
   - Result: a stranger can install and use the app, and knows what it does not protect from
@@ -524,15 +524,14 @@ Result: the app is installed as a normal package and can be published.
 
 ## Checks by the User
 
-Done once, after Task 33, without an AI session looking at real data. The implementer prepares the commands; none of these blocks the tasks above.
+Only a person at a real desktop can do these. No AI session looks at real data. The steps with their commands are in `checks-by-user.md`, which the user has outside the repository.
 
-Checks 1, 2 and 4 need no real connection. `scripts/try-app.sh` builds everything, starts a disposable MySQL and the app with folders and passwords of its own, and offers a question for every case. It also prints the commands that connect Claude Code and Codex to this app. `q`, Ctrl-C or "Quit" in the tray ends everything and deletes it. Quit the real query-pass first.
-
-1. Approval window (Tasks 5, 24): does it open in front of other windows, a full-screen one included; does it get focus; does a click on the notification bring it back; is the tray icon there.
-2. Approval by hand (Task 30): approve after 100 seconds and refuse, from Claude Code and from Codex.
-3. Connections and editor (Tasks 14, 16, 19, 20): real connections with and without a tunnel, laptop sleep, a network and VPN change, a day of normal work.
-4. Masking settings and activity log (Tasks 25, 26): add an exception and see the next answer change; approved, refused, expired and cancelled requests are all in the log.
-5. Package (Task 31): install the `.deb`, open the app from the menu, connect an agent, remove the package; settings stay.
+1. **The window that asks** (Tasks 5, 24), with `scripts/try-app.sh`: it opens in front of other windows, a full-screen one included; it has the focus; a click on the notification brings it back; the tray icon is there.
+2. **Approval by hand** (Task 30), with `scripts/try-app.sh`: approve after 100 seconds and refuse, from Claude Code and from Codex.
+3. **Masking and log** (Tasks 25, 26), with `scripts/try-app.sh`: an exception changes the next answer; every request is in the log.
+4. **Package** (Task 31): install it, open the app from the menu, connect an agent, remove it; the settings stay.
+5. **Real work** (Tasks 14, 16, 19, 20): connections with and without a tunnel, sleep of the laptop, a change of the network, a day of normal use.
+6. **Release** (Task 32): make the repository public, switch on private vulnerability reports, push the tag, publish the draft.
 
 ## Known Limits of the First Version
 
@@ -546,8 +545,9 @@ Checks 1, 2 and 4 need no real connection. `scripts/try-app.sh` builds everythin
 - Some valid MySQL cannot be read by the parser, for example `INTERVAL '1:30' MINUTE_SECOND` and `TABLE t`. Agents are refused; the user picks the profile by hand and confirms.
 - The body of a procedure, function, trigger or event is not looked into. Such a statement always needs a connection picked by hand and a confirmation. If the app does not understand where a body ends, it takes the text to its end.
 - If the app is killed with `SIGKILL`, an open `ssh` tunnel can stay behind until its connection ends. All other ways to end the app close it.
+- The package holds a library of the Tauri bundler for sound and video that the app never loads.
 - Every program of the same user can write to the socket and give itself any name. It gets no more than an agent: masked answers, and a question to the user for `Prod`.
-- An agent that is refused can ask again, and the window opens again. The texts tell it to stop, and Claude Code and Codex did, but nothing forces it. "Quit" in the tray ends it.
+- After a refusal the same text is refused for 10 minutes without a window, whichever agent sends it. A statement that differs in anything but the spaces around it is a new question, so an agent can still ask again in other words. The texts tell it to stop, and Claude Code and Codex did. "Quit" in the tray ends it.
 - Text in a database can try to give orders to an agent. Every answer says that it is data. A model can still fall for it, and then the rules, the approval and the masking hold as always.
 - Letters that look like Latin ones are marked in the approval window, but the user has to notice the mark.
 - Views are checked against the remembered structure. If somebody changes a view on the server after the last check, an agent's query runs the new one; the read-only session still stops changes.

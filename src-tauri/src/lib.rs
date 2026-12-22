@@ -16,6 +16,10 @@ use composition::Services;
 
 /// Starts the app and returns when it quits.
 pub fn run() -> ExitCode {
+    if std::env::args().any(|argument| argument == "--version") {
+        println!("query-pass {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let is_background = lifecycle::is_background(std::env::args());
     logging::init();
     tracing::info!(

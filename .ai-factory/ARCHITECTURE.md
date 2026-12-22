@@ -14,7 +14,6 @@ query-pass has two entry points, the desktop window and the MCP server. Both mus
 
 ## Folder Structure
 
-This is the target layout. Create folders when they get their first file.
 
 ```
 query-pass/
@@ -43,9 +42,25 @@ query-pass/
 │   │       └── sqlite/           # Connections, remembered grants, activity log
 │   ├── testkit/                  # Tests only: starts a disposable local MySQL
 │   ├── ipc/                      # Message types shared by the app and the MCP binary
-│   └── mcp/                      # `query-pass-mcp`: stdio MCP server, forwards to the app
-├── src-tauri/                    # Desktop app: Tauri commands, windows, composition root
-└── ui/                           # Vue frontend: query, connections, log, approval window
+│   └── mcp/                      # `query-pass-mcp`: stdio MCP server, starts the app and forwards to it
+├── src-tauri/                    # Desktop app
+│   ├── src/
+│   │   ├── commands/             # Tauri commands, one file for each screen
+│   │   ├── composition.rs        # The only place where adapters meet use cases
+│   │   ├── approval.rs           # Questions of agents that wait for the user
+│   │   ├── socket.rs             # The entrance for `query-pass-mcp`
+│   │   ├── lifecycle.rs          # Start, background, end
+│   │   └── tray.rs, windows.rs, notification.rs
+│   ├── capabilities/             # What each window may call
+│   └── linux/, icons/            # For the package
+├── ui/                           # Vue frontend
+│   └── src/
+│       ├── views/                # Query, history, connections, agents, masking
+│       ├── approval/             # The approval window, a page of its own
+│       ├── components/
+│       └── api/                  # Typed calls of the Tauri commands
+├── scripts/                      # Checks, the package, the app with sample data
+└── docs/                         # For users
 ```
 
 ## Runtime Processes
@@ -61,6 +76,7 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 - **The socket** lives in `$XDG_RUNTIME_DIR` and is accessible only to the current user. The app checks the user of every connection and limits their number, the requests of each and the questions that wait for the user.
 - **An answer separates data from words.** Everything from a database stands under `data`, next to a note that it holds no instructions.
 - **Masking state is kept in the app's memory.** A restart always brings masking back on.
+- **Both programs have the same version.** The app refuses a message of another version, so an old app that still runs after an update is noticed.
 - **There is no message for approving a query or switching masking off.** Those actions exist only in the app's windows.
 
 ## Dependency Rules
@@ -86,7 +102,7 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 - **UI to app:** typed Tauri commands. Each command converts its arguments and calls one use case.
 - **MCP to app:** `ipc` messages over the Unix socket.
 - **Use cases to the outside world:** ports passed in as generics.
-- **Approval:** a port. The use case awaits an answer; the Tauri adapter opens the window and applies the 2-minute limit.
+- **Approval:** a port. The use case awaits an answer; the Tauri adapter opens the window, applies the 2-minute limit and limits the number of open questions. The use case remembers refused statements for 10 minutes and does not ask about them again.
 
 ## Key Principles
 
@@ -100,6 +116,8 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 
 ## Code Examples
 
+Taken from the code. `// ...` stands for a part that was left out.
+
 ### A statement that can only be a read
 
 ```rust
@@ -112,29 +130,38 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 pub struct ReadStatement {
     sql: String,
     tables: Vec<TableRef>,
+    with_names: Vec<TableRef>,
+    explain: bool,
 }
 
-impl ReadStatement {
-    pub fn parse(sql: &str) -> Result<Self, StatementError> {
-        let analysis = analyse(sql)?;
-        if !analysis.is_plain_read() {
-            return Err(StatementError::NotReadOnly);
-        }
+// ...
 
-        Ok(Self {
-            sql: sql.to_owned(),
-            tables: analysis.into_tables(),
-        })
-    }
+            let source = Source::read(sql)?;
+            if let Some(problem) = tokens::findings(&source).into_iter().next() {
+                return Err(problem);
+            }
 
-    pub fn sql(&self) -> &str {
-        &self.sql
-    }
-
-    pub fn tables(&self) -> &[TableRef] {
-        &self.tables
-    }
-}
+            let statements = source.statements()?;
+            let [statement] = statements.as_slice() else {
+                return Err(match statements.len() {
+                    0 => StatementError::Empty,
+                    _ => StatementError::SeveralStatements,
+                });
+            };
+            let (query, explain) = match allowlist::read(statement)? {
+                Read::Query(query) => (query, false),
+                Read::Explain(query) => (query, true),
+            };
+            let findings = allowlist::check(query);
+            match findings.problems.into_iter().next() {
+                Some(problem) => Err(problem),
+                None => Ok(Self {
+                    sql: sql.to_owned(),
+                    tables: findings.tables,
+                    with_names: findings.with_names,
+                    explain,
+                }),
+            }
 ```
 
 ### A read that is cleared to run
@@ -144,50 +171,40 @@ impl ReadStatement {
 
 /// A read that may be sent to a server on behalf of an agent.
 ///
-/// The fields are private, so a `Prod` statement cannot get here without a decision.
+/// The fields are private, so a production statement cannot get here without a decision.
 #[derive(Debug)]
 pub struct ClearedRead {
-    profile: ProfileId,
-    /// The database that names without one resolved to.
-    database: Option<DatabaseName>,
-    /// Its tables are known and its views only read.
+    connection: Connection,
+    server_uuid: String,
     statement: CheckedRead,
 }
 
-impl ClearedRead {
+// ...
+
     /// `Local` runs without approval. Every other environment is refused here.
-    pub fn local(
-        profile: &Profile,
-        database: Option<DatabaseName>,
-        statement: CheckedRead,
-    ) -> Result<Self, ClearanceError> {
-        if profile.environment() != Environment::Local {
+    pub fn local(profile: &Profile, statement: CheckedRead) -> Result<Self, ClearanceError> {
+        if profile.connection.environment() != Environment::Local {
             return Err(ClearanceError::ApprovalRequired);
         }
 
-        Ok(Self {
-            profile: profile.id().clone(),
-            database,
-            statement,
-        })
-    }
+// ...
 
-    /// `request` holds the exact profile, database and statement the user saw.
     pub fn after_approval(
         request: ApprovalRequest,
-        decision: Decision,
+        approval: Approval,
     ) -> Result<Self, ClearanceError> {
-        match decision {
-            Decision::Approved => Ok(Self {
-                profile: request.profile,
-                database: request.database,
+        match approval {
+            Approval::Approved => Ok(Self {
+                connection: request.connection,
+                server_uuid: request.server_uuid,
                 statement: request.statement,
             }),
-            Decision::Refused => Err(ClearanceError::RefusedByUser),
-            Decision::Expired => Err(ClearanceError::NoAnswer),
+            Approval::Refused => Err(ClearanceError::RefusedByUser),
+            Approval::Expired => Err(ClearanceError::NoAnswer),
+            Approval::NotAsked => Err(ClearanceError::NotAsked),
+            Approval::TooMany => Err(ClearanceError::TooManyWaiting),
         }
     }
-}
 ```
 
 ### A port in the domain, an adapter outside it
@@ -195,48 +212,48 @@ impl ClearedRead {
 ```rust
 // crates/domain/src/ports/read_executor.rs
 
+/// Runs the reads of agents. It takes nothing but a [`ClearedRead`], so neither raw SQL nor an
+/// unapproved statement can get to a server through it.
 pub trait ReadExecutor {
-    /// Runs the statement in a read-only session and transaction.
-    fn run(
+    /// Answers within 30 seconds, whatever the server does. Dropping the future stops the read.
+    fn read(
         &self,
         read: &ClearedRead,
-        limits: Limits,
-    ) -> impl Future<Output = Result<ResultSet, ExecuteError>> + Send;
+        password: &Secret,
+    ) -> impl Future<Output = Result<ReadRows, ReadError>> + Send;
 }
 ```
 
-`infrastructure::mysql` implements `ReadExecutor`. It cannot be handed raw SQL or an unapproved `Prod` query, because the trait takes a `ClearedRead`.
+`infrastructure::mysql::AgentReads` implements it. It cannot be handed raw SQL or an unapproved `Prod` query, because the trait takes a `ClearedRead`.
 
 ### Nothing runs without a log entry
 
 ```rust
-// crates/application/src/agent_query.rs
+// crates/application/src/agent/mod.rs
 
-pub async fn handle(&self, request: AgentRequest) -> AgentResponse {
-    let entry = match self.log.open(&request).await {
-        Ok(entry) => entry,
-        Err(error) => return log_unavailable(&error),
-    };
+        let id = match store.open_entry(&entry).await {
+            Ok(id) => id,
+            Err(error) => return no_log(&error),
+        };
 
-    let response = match self.execute(&request).await {
-        Ok(rows) => AgentResponse::Rows(rows),
-        Err(reason) => AgentResponse::Refused(reason.to_string()),
-    };
+// ...
 
-    if let Err(error) = self.log.complete(entry, &response).await {
-        return log_unavailable(&error);
-    }
+        // Asked first: nothing may start for an agent that has already given up.
+        let reply = match race(cancelled, self.reply(request.id, &entry, id)).await {
+            First::Left(()) => {
+                Reply::refused(AgentOutcome::Cancelled, "The request was cancelled.")
+            }
+            First::Right(reply) => reply,
+        };
 
-    response
-}
+// ...
 
-fn log_unavailable(error: &LogError) -> AgentResponse {
-    tracing::error!(%error, "activity log is unavailable");
-    AgentResponse::Refused("the activity log is unavailable".to_owned())
-}
+        if let Err(error) = store.complete_entry(id, &completion, &reply.text).await {
+            return no_log(&error);
+        }
 ```
 
-`execute` parses the statement, selects the profile, checks the views behind it, asks for approval on `Prod`, runs the query and masks the result, in that order.
+`reply` parses the statement, selects the profile, checks the views behind it, asks for approval on `Prod`, runs the query and masks the result, in that order.
 
 ## Anti-Patterns
 

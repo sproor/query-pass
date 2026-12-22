@@ -1,0 +1,70 @@
+# query-pass
+
+> Run SQL against several MySQL logins, and let AI agents read without letting them change anything.
+
+query-pass is a desktop app for Linux. It is for people whose access to MySQL is split between logins, servers and SSH tunnels, and who want Claude Code or Codex to look at the data safely.
+
+- You write a query. The app finds the login that can run it.
+- An agent asks for a query. You see it first and approve or refuse it.
+
+![The query window with a result](docs/images/query.png)
+
+![The window that asks about a query of an agent](docs/images/approval.png)
+
+## Install
+
+The package is built for Ubuntu 24.04 on a 64-bit PC. Download the `.deb` file from [Releases](https://github.com/sproor/query-pass/releases), then:
+
+```bash
+sudo apt install ./query-pass_0.1.0_amd64.deb
+```
+
+Open **query-pass** from the menu of applications.
+
+## Add your first connection
+
+1. Open **Connections** and press **Add connection**.
+2. Fill in the host, the login and the password.
+3. Choose **Prod**, or **Local** for a server on this computer.
+4. Press **Check and save**. The app shows which tables the login can read and change.
+
+Now open **Query**, write a statement and press `Ctrl+Enter`. Changes to data need a confirmation first.
+
+## Connect Claude Code
+
+Tick **Available to AI agents, for reading only** in the settings of a connection. Then:
+
+```bash
+claude mcp add --scope user query-pass -- /usr/bin/query-pass-mcp
+```
+
+Ask Claude something about your data. On `Prod` a window opens for every query, and you have 2 minutes to answer. For Codex, see [Agents](docs/agents.md#codex).
+
+## What agents get
+
+- One `SELECT` or `EXPLAIN` at a time. Nothing that changes data.
+- Names, emails, phones, addresses and tokens are masked, for example `i***@***.com`.
+- Only connections that you switched on for them. Never a password.
+- Every request and every answer is in a log that you can read in the app.
+
+This protects from accidents, not from a determined attacker. Read [Security](docs/security.md) before you rely on it.
+
+## Try it without a server
+
+This needs the [tools for building](docs/connections.md#build-from-source). It opens the app with a disposable MySQL and invented data:
+
+```bash
+scripts/try-app.sh
+```
+
+## Documentation
+
+| Guide | What is in it |
+|-------|---------------|
+| [Connections](docs/connections.md) | Tunnels, encryption, how a login is chosen, building from source |
+| [Agents](docs/agents.md) | Claude Code and Codex, approval, limits, problems |
+| [Security](docs/security.md) | What the app protects from, what it does not, where your data is |
+
+## License
+
+[MIT](LICENSE)

@@ -11,12 +11,13 @@ fn line(message: &impl serde::Serialize) -> String {
     String::from_utf8(encode(message).unwrap()).unwrap()
 }
 
+/// Puts the current version into a line that is written with `1` to keep it short.
+fn versioned(line: &str) -> String {
+    line.replacen(r#""version":1"#, &format!(r#""version":"{VERSION}""#), 1)
+}
+
 fn request(body: RequestBody) -> Request {
-    Request {
-        version: VERSION,
-        id: 7,
-        body,
-    }
+    Request::new(7, body)
 }
 
 /// Everything an agent can say to the app. The `match` stops compiling when a message is added,
@@ -58,6 +59,7 @@ fn agents_can_ask_for_exactly_this() {
             | RequestBody::Cancel => {}
         }
         let request = request(body);
+        let expected = versioned(expected);
         assert_eq!(line(&request), format!("{expected}\n"));
         assert_eq!(read_request(expected.as_bytes()), Ok(request));
     }
@@ -65,11 +67,7 @@ fn agents_can_ask_for_exactly_this() {
 
 #[test]
 fn replies_have_exactly_this_form() {
-    let reply = |id, body| Reply {
-        version: VERSION,
-        id,
-        body,
-    };
+    let reply = |id, body| Reply::new(id, body);
     let answer = ReplyBody::Answer {
         text: "two\nlines".to_owned(),
         is_refusal: false,
@@ -84,6 +82,7 @@ fn replies_have_exactly_this_form() {
             r#"{"version":1,"id":null,"body":{"error":"unreadable"}}"#,
         ),
     ] {
+        let expected = versioned(expected);
         assert_eq!(line(&reply), format!("{expected}\n"));
         assert_eq!(read_reply(expected.as_bytes()), Ok(reply));
     }
@@ -132,9 +131,15 @@ fn a_line_that_is_no_message_says_why() {
             Unreadable,
         ),
         (r#"{"version":2,"id":7,"new_form":[]}"#, Some(7), Version),
+        // After an update of the package one of the two programs can be the old one.
+        (
+            r#"{"version":"0.0.1","id":7,"body":"cancel"}"#,
+            Some(7),
+            Version,
+        ),
     ] {
         assert_eq!(
-            read_request(text.as_bytes()),
+            read_request(versioned(text).as_bytes()),
             Err(Broken { id, reason }),
             "{text}"
         );

@@ -13,8 +13,8 @@ use std::{
 };
 
 use query_pass_ipc::{
-    Call, Lines, MAX_REPLY, MAX_REQUEST, ReplyBody, Request, RequestBody, VERSION, WireError,
-    encode, read_reply, socket_path,
+    Call, Lines, MAX_REPLY, MAX_REQUEST, ReplyBody, Request, RequestBody, WireError, encode,
+    read_reply, socket_path,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -101,11 +101,7 @@ impl App {
         let link = self.link().await?;
         let id = link.next_id.fetch_add(1, Ordering::Relaxed);
         let line = |body| {
-            let line = encode(&Request {
-                version: VERSION,
-                id,
-                body,
-            });
+            let line = encode(&Request::new(id, body));
             line.map_err(|_| AppError::Refused(WireError::Unreadable))
         };
         let (request, cancel) = (line(RequestBody::Call(call))?, line(RequestBody::Cancel)?);

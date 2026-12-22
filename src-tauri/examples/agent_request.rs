@@ -17,7 +17,7 @@ use std::{
 };
 
 use query_pass_ipc::{
-    Call, Environment, ReplyBody, Request, RequestBody, VERSION, encode, read_reply, socket_path,
+    Call, Environment, ReplyBody, Request, RequestBody, encode, read_reply, socket_path,
 };
 
 fn main() -> ExitCode {
@@ -59,13 +59,7 @@ fn ask(
 ) -> Result<(), Box<dyn Error>> {
     let mut stream = UnixStream::connect(socket_path()?)?;
     let reader = BufReader::new(stream.try_clone()?);
-    let message = |id, body| {
-        encode(&Request {
-            version: VERSION,
-            id,
-            body,
-        })
-    };
+    let message = |id, body| encode(&Request::new(id, body));
     let mut cancels = Vec::new();
     for (id, sql) in (0..).zip(statements) {
         let call = Call::Query {

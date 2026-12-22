@@ -1,5 +1,6 @@
 use std::sync::{Mutex as BlockingMutex, atomic::AtomicUsize, atomic::Ordering::SeqCst};
 
+use query_pass_ipc::VERSION;
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -8,6 +9,11 @@ use tokio::{
 };
 
 use super::*;
+
+/// Puts the current version into a line that is written with `1` to keep it short.
+fn versioned(line: &str) -> String {
+    line.replacen(r#""version":1"#, &format!(r#""version":"{VERSION}""#), 1)
+}
 
 /// Repeats the statement. `wait` is answered only by its end, `large` with a long text.
 #[derive(Clone, Default)]
@@ -88,6 +94,7 @@ struct Agent {
 
 impl Agent {
     async fn send(&mut self, line: &str) {
+        let line = versioned(line);
         self.writer.write_all(line.as_bytes()).await.unwrap();
         self.writer.write_all(b"\n").await.unwrap();
     }
@@ -145,8 +152,8 @@ async fn a_program_of_another_user_is_turned_away_without_a_word() {
     let mut agent = app.connect().await;
 
     // Writing can fail already.
-    let line = br#"{"version":1,"id":1,"body":{"call":{"tool":"query","agent":"a","environment":"local","sql":"x"}}}"#;
-    let _ = agent.writer.write_all(line).await;
+    let line = r#"{"version":1,"id":1,"body":{"call":{"tool":"query","agent":"a","environment":"local","sql":"x"}}}"#;
+    let _ = agent.writer.write_all(versioned(line).as_bytes()).await;
     let _ = agent.writer.write_all(b"\n").await;
 
     assert_eq!(agent.reply().await, None);
@@ -300,7 +307,10 @@ async fn the_number_of_agents_is_limited() {
         loop {
             let mut agent = app.connect().await;
             let line = r#"{"version":1,"id":1,"body":{"call":{"tool":"list_tables","agent":"a","environment":"local","database":null}}}"#;
-            let _ = agent.writer.write_all(format!("{line}\n").as_bytes()).await;
+            let _ = agent
+                .writer
+                .write_all(format!("{}\n", versioned(line)).as_bytes())
+                .await;
             if matches!(agent.reply().await, Some((Some(1), _))) {
                 break;
             }

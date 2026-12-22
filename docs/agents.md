@@ -1,4 +1,6 @@
-# Connect an AI agent
+[← Connections](connections.md) · [Back to README](../README.md) · [Security →](security.md)
+
+# Agents
 
 Agents reach your servers through `query-pass-mcp`, a small program next to `query-pass`. It holds no passwords. Every request goes to the app, and the app decides.
 
@@ -9,12 +11,12 @@ Checked with Claude Code 2.1.334 and Codex 0.179.0.
 1. Open query-pass and add a connection.
 2. Tick "Available to AI agents, for reading only" in its settings. Agents do not see other connections.
 
-In the commands below, replace `/path/to` with the directory that holds both programs. They must stay together: `query-pass-mcp` looks for the app only in its own directory.
+The package puts both programs into `/usr/bin`. If you built them yourself, use your own path below and keep them in one directory: `query-pass-mcp` looks for the app only next to itself.
 
 ## Claude Code
 
 ```bash
-claude mcp add --scope user query-pass -- /path/to/query-pass-mcp
+claude mcp add --scope user query-pass -- /usr/bin/query-pass-mcp
 ```
 
 Check it:
@@ -29,7 +31,7 @@ Add this to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.query-pass]
-command = "/path/to/query-pass-mcp"
+command = "/usr/bin/query-pass-mcp"
 tool_timeout_sec = 180
 env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"]
 ```
@@ -56,6 +58,7 @@ A small window shows the statement, the server and the tables, and says whether 
 
 - You have 2 minutes. No answer is a refusal.
 - Closing the window refuses everything in it.
+- After a refusal the same statement is refused for 10 minutes without a window. If you refused by mistake, restart query-pass or let the agent write the query a little differently.
 - The name of the agent is only what it calls itself. Look at the statement, not at the name.
 - `\u202e` and similar signs on red stand for characters that you would not see. Letters on yellow are not plain Latin ones.
 
@@ -75,7 +78,7 @@ An agent that asks for more is refused at once.
 | "its program is not in the directory of query-pass-mcp" | Keep both programs in one directory |
 | "No Prod connection is available to agents" | Tick "Available to AI agents" in the settings of a connection |
 | "No available connection knows these tables" | Press "Check again" on the connection |
-| "have different versions" | Quit query-pass from the tray and restart the agent |
+| "have different versions" | After an update, quit query-pass from its tray icon and restart the agent |
 
 To see what the app wrote when an agent started it:
 
@@ -92,3 +95,8 @@ scripts/try-app.sh
 ```
 
 It opens the app with a disposable MySQL and invented data, and prints the commands to connect Claude Code and Codex to it.
+
+## See Also
+
+- [Security](security.md): what query-pass does not protect from
+- [Connections](connections.md): environments and rights

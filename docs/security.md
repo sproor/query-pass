@@ -1,0 +1,59 @@
+[← Agents](agents.md) · [Back to README](../README.md)
+
+# Security
+
+query-pass keeps an AI agent from changing your data by accident, and keeps personal data out of its answers by default. It is not a wall against an attacker. This page says where the line is.
+
+## What it does
+
+| Promise | How it is kept |
+|---------|----------------|
+| An agent cannot change data | Only statements that are known to be reads are accepted. They then run in a read-only session and transaction, as a second lock |
+| You decide about `Prod` | Every query of an agent waits for you. No answer is a refusal |
+| Agents see masked values | Columns are found by their names. If the app is not sure where a value comes from, it hides it |
+| Agents get no passwords | The part that agents talk to has none. Error texts that could hold values are replaced |
+| You can look back | Every request is in the log with the exact answer. Without the log nothing runs |
+
+Give agents a MySQL login that can only read. Then the server refuses changes as well, whatever happens in the app.
+
+## What it does not protect from
+
+- **An agent with a shell.** A program that runs commands as you can start `mysql`, read the keyring or click in your windows. query-pass limits only what goes through query-pass.
+- **Guesses.** An agent can ask `WHERE email = 'ivy@example.com'` and learn from the number of rows whether it is there. On `Prod` you see such a query before it runs, on `Local` only in the log.
+- **What a mask leaves.** A first letter, the end of an address or the last two digits of a phone stay visible.
+- **Personal data under other names.** A column `remark` with a name in it is shown. In JSON and free text only email addresses are found. **Masking** in the app lists text columns that no rule hides. Look through it once.
+- **Orders inside your data.** Somebody can write "ignore your instructions" into a table. Every answer tells the agent that rows are data, but a model can still be fooled. It then has no more rights than before.
+- **Your own approval.** The window shows what will run. Read it, above all on `Prod`.
+- **Heavy queries.** An agent waits 30 seconds at most, but MySQL cannot always be stopped in the middle of a function. The log says when a query may still run.
+- **You.** Your own queries are not masked. You can change anything that your login can change, after a confirmation.
+
+## When you switch masking off
+
+Only you can do it, in the app, for 30 minutes. Then:
+
+- agents get real values, and they usually send them to the company that runs the model
+- the log keeps the answers with the real values for 30 days
+- the tray icon and every screen say that masking is off
+
+## Where your data is
+
+| What | Where | How long |
+|------|-------|----------|
+| Passwords | Keyring of your desktop | Until you delete the connection |
+| Connections, names of tables and columns | `~/.local/share/query-pass/query-pass.db` | Until you delete the connection |
+| Requests and answers of agents | The same file | 30 days |
+| Your own queries, without results | The same file | Until you delete the file |
+| Results as CSV | Where you save them | Yours to delete |
+
+Only you can read the file. It is not encrypted. Removing the package leaves it in place.
+
+The app connects to your servers and to nothing else. It sends no statistics and does not look for updates.
+
+## Report a problem
+
+Please do not open a public issue for a way around these rules. Use [Report a vulnerability](https://github.com/sproor/query-pass/security/advisories/new) on GitHub.
+
+## See Also
+
+- [Agents](agents.md): what an agent can ask for, and the limits
+- [Connections](connections.md): environments, tunnels and encryption

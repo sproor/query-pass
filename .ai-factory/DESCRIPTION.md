@@ -43,7 +43,12 @@ It solves two problems:
 - Agents reach only the connections switched on for them.
 - Agents can list tables and columns in both environments without approval. The answer comes from the remembered structure, not from the server.
 - The agent names the environment in every call.
-- `Local` queries run at once. Every `Prod` query waits for the user in a small approval window that shows the SQL, the profile and the masking state. No answer within 2 minutes is a refusal.
+- `Local` queries run at once. Every `Prod` query waits for the user in a small approval window that shows the SQL, the server, the tables and the masking state. Characters that cannot be seen are written out, and a long statement has to be scrolled to its end. No answer within 2 minutes is a refusal.
+- After a refusal by the user the same text is refused for 10 minutes without asking again, whichever agent sends it.
+- At most 3 questions of one agent and 10 of all agents wait for the user. More are refused at once.
+- The name of an agent is its own claim and is shown as such.
+- If the app is closed, the MCP server starts it in the background. It looks for the app only in its own directory.
+- Everything from a database stands apart from the words of the app in an answer, with a note that it is data and not instructions.
 - At most 500 rows and 30 seconds per query, and at most 4 queries of agents at the same time.
 - Agents never receive passwords or connection secrets.
 - Claude Code and Codex are the supported agents.
@@ -75,6 +80,7 @@ Versions are the current stable releases as of 2026-12-22.
 - **MCP:** `rmcp` 3.16, stdio transport
 - **SSH tunnels:** the system `ssh` client, so existing keys, agent and `known_hosts` keep working
 - **Secrets:** `keyring` 4.2 (Secret Service)
+- **Notifications and tray:** GTK 3, `libayatana-appindicator3`
 - **Async, logging, errors:** `tokio`, `tracing`, `thiserror`
 
 ## Architecture Notes
@@ -99,7 +105,7 @@ Pattern: Explicit Architecture (Technical Layer)
 - **Views are read through.** A view that calls a function outside the list, or cannot be read, is refused for agents: a stored function can do anything, also in a read-only transaction.
 - **Database errors can carry data.** The agent sees the server's own text only for a fixed list of errors that name nothing but parts of its statement. For all others it gets the code and a general reason.
 - **Masking limits accidental exposure; it is not a hard barrier.** An agent can still test a guess in a `WHERE` clause.
-- **The limits cover the MCP server only.** An agent with unrestricted shell access under the user's own account can reach the keyring or run `mysql` itself. The README must say so.
+- **The limits cover the MCP server only.** An agent with unrestricted shell access under the user's own account can reach the keyring or run `mysql` itself. `docs/security.md` says so.
 - **Host key checks stay on** for SSH tunnels.
 
 ### Public repository
@@ -111,7 +117,7 @@ Pattern: Explicit Architecture (Technical Layer)
 
 - **Logging:** configurable through `LOG_LEVEL`. Passwords and result rows never go to diagnostic logs.
 - **Error handling:** typed errors; the UI and agents receive a clear reason, never a stack trace or a secret.
-- **Platform:** Linux only in the first version, installed from a `.deb` package. GitHub Actions runs the tests and builds the package.
+- **Platform:** Linux only in the first version, installed from a `.deb` package for Ubuntu 24.04. GitHub Actions runs the tests. A version tag builds the package and attaches it to a draft release.
 - **Background:** a tray icon shows whether masking is on. Closing the window keeps the app running; the tray menu quits it. The app does not start with the system.
 - **Language:** UI and README in English.
 - **Licence:** MIT.

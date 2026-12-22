@@ -23,7 +23,7 @@ use query_pass_domain::{
 };
 use query_pass_ipc::{
     Call, Environment as WireEnvironment, Lines, MAX_REQUEST, Reply, ReplyBody, RequestBody,
-    TooLong, VERSION, WireError, encode, read_request,
+    TooLong, WireError, encode, read_request,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -242,14 +242,11 @@ impl<A: Answers> Connection<A> {
                 let _ = is_cancelled.wait_for(|is_cancelled| *is_cancelled).await;
             };
             let answer = answers.ask(request, nobody_waits).await;
-            let reply = Reply {
-                version: VERSION,
-                id: Some(id),
-                body: ReplyBody::Answer {
-                    text: answer.text,
-                    is_refusal: answer.is_refusal,
-                },
+            let body = ReplyBody::Answer {
+                text: answer.text,
+                is_refusal: answer.is_refusal,
             };
+            let reply = Reply::new(Some(id), body);
             writer.send_and_release(&reply, cancelled).await;
         });
         Ok(())
@@ -288,11 +285,7 @@ impl Writer {
 }
 
 fn error_reply(id: Option<u64>, error: WireError) -> Reply {
-    Reply {
-        version: VERSION,
-        id,
-        body: ReplyBody::Error(error),
-    }
+    Reply::new(id, ReplyBody::Error(error))
 }
 
 fn request_of(call: Call, id: AgentId) -> AgentRequest {

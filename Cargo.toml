@@ -41,6 +41,9 @@ unwrap_used = "deny"
 # The versions are pinned before the crates that need them exist.
 unused_workspace_dependencies = "allow"
 
+[profile.release]
+strip = "symbols"
+
 # Enough for a readable backtrace. Full debug information took 33 GB.
 [profile.dev]
 debug = "line-tables-only"
