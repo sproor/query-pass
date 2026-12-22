@@ -899,3 +899,25 @@ async fn a_query_that_goes_around_a_mask_is_refused_at_once() {
     let (text, is_error) = agent.query("prod", sql).await;
     assert!(!is_error, "{text}");
 }
+
+/// The server cuts a list at 1024 bytes by itself. Half of an address looks like no address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_list_does_not_cut_an_address() {
+    let server = MySql::start().unwrap();
+    server
+        .run_as_root(
+            "CREATE TABLE app_db.messages (id INT PRIMARY KEY, body VARCHAR(2000));
+             INSERT INTO app_db.messages
+             VALUES (1, CONCAT(REPEAT('x', 1010), ' marigold.pember@example.com'))",
+        )
+        .unwrap();
+    let app = App::start(&server).await;
+    let agent = app.agent("sample agent").await;
+
+    let sql = "SELECT GROUP_CONCAT(body) FROM app_db.messages";
+    let (text, is_error) = agent.query("local", sql).await;
+
+    assert!(!is_error, "{text}");
+    assert!(!text.contains("marigold"), "{text}");
+    assert!(text.contains("xxxx"), "{text}");
+}

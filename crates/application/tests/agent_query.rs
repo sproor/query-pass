@@ -25,7 +25,7 @@ use query_pass_domain::{
     },
     profile::{Connection, ConnectionSettings, Environment, ProfileId, Secret, Tls},
     result::{ResultColumn, Value},
-    schema::{Catalog, Database, ServerInfo, Table, TableNames, View},
+    schema::{Catalog, Column, Database, ServerInfo, Table, TableNames, View},
     statement::{Approval, ClearedRead, Right::Select},
 };
 
@@ -786,12 +786,12 @@ async fn the_structure_needs_no_approval_and_marks_hidden_columns() {
     assert_eq!(
         users.text,
         data(
-            r#"{"database":"app_db","table":"users","kind":"table","columns":[{"name":"id"},{"name":"email","masked":"partly"}]}"#
+            r#"{"database":"app_db","table":"users","kind":"table","columns":[{"name":"id","type":"varchar(100)","nullable":false},{"name":"email","type":"varchar(100)","nullable":false,"masked":"partly"}]}"#
         )
     );
     // The name of the column does not give it away, but its source does.
     let contacts = world.ask(Prod, describe("contacts")).await;
-    let hidden = r#"{"name":"contact","masked":"partly"}"#;
+    let hidden = r#"{"name":"contact","type":"varchar(100)","nullable":false,"masked":"partly"}"#;
     assert!(contacts.text.contains(hidden), "{}", contacts.text);
     for name in ["nothing", "v_lock", "a`; DROP TABLE users; -- "] {
         assert!(world.ask(Prod, describe(name)).await.is_refusal, "{name}");
@@ -799,6 +799,50 @@ async fn the_structure_needs_no_approval_and_marks_hidden_columns() {
 
     assert!(!world.steps().contains(&"asked") && !world.steps().contains(&"read"));
     assert_eq!(memory.get().activity.len(), 7);
+}
+
+/// The values of an `ENUM` stand in its type.
+#[tokio::test]
+async fn a_type_shows_no_values_of_a_masked_column() {
+    let typed = |name: &str, data_type: &str, key: &str| Column {
+        data_type: data_type.to_owned(),
+        key: key.to_owned(),
+        nullable: key.is_empty(),
+        ..column(name, &[Select])
+    };
+    let columns = vec![
+        typed("id", "bigint unsigned", "PRI"),
+        typed("size", "enum('small','large')", ""),
+        typed("last_name", "enum('Marigold','Pember')", "MUL"),
+        typed("phone", "set('555-0101','555-0102')", "UNI"),
+        typed("long_list", &format!("enum('{}')", "x".repeat(5000)), ""),
+    ];
+    let mut catalog = catalog();
+    catalog.databases[0].tables = vec![table("clients", columns, &[Select])];
+    let memory = memory();
+    for known in memory.get().catalogs.values_mut() {
+        *known = catalog.clone();
+    }
+
+    let question = Question::DescribeTable {
+        database: Some("app_db".to_owned()),
+        table: "clients".to_owned(),
+    };
+    let text = world(&memory).ask(Prod, question).await.text;
+
+    for part in [
+        r#"{"name":"id","type":"bigint unsigned","nullable":false,"key":"primary"}"#,
+        r#"{"name":"size","type":"enum('small','large')","nullable":true}"#,
+        r#""type":"enum","nullable":false,"key":"index","masked":"partly""#,
+        r#""type":"set","nullable":false,"key":"unique","masked":"partly""#,
+        r#"{"name":"long_list","type":"enum","nullable":true}"#,
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    assert!(
+        !text.contains("Marigold") && !text.contains("0101"),
+        "{text}"
+    );
 }
 
 #[tokio::test]

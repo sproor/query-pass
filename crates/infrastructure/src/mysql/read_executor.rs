@@ -246,6 +246,10 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
 
         let limit = self.limits.stop.as_millis();
         execute(conn, &format!("SET SESSION max_execution_time = {limit}")).await?;
+        // By itself the server cuts at 1024 bytes. A mail address that is cut there would not be
+        // recognised as one any more.
+        let limit = format!("SET SESSION group_concat_max_len = {}", 2 * MAX_BYTES);
+        execute(conn, &limit).await?;
         // The second statement alone does not stop `TRUNCATE`, `DROP` and others that commit by
         // themselves.
         execute(conn, "SET SESSION TRANSACTION READ ONLY").await?;

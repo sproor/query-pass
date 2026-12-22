@@ -19,6 +19,7 @@ use super::{
 
 /// More names than an agent can use. With a database in the question there are fewer.
 const MAX_TABLES: usize = 2000;
+const MAX_TYPE: usize = 2000;
 
 #[derive(Serialize)]
 struct Tables {
@@ -37,6 +38,11 @@ struct Description<'a> {
 #[derive(Serialize)]
 struct Column {
     name: String,
+    #[serde(rename = "type")]
+    data_type: String,
+    nullable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<&'static str>,
     /// `partly` or `completely`, when agents do not see the values.
     #[serde(skip_serializing_if = "Option::is_none")]
     masked: Option<&'static str>,
@@ -135,18 +141,26 @@ pub(super) fn describe_table(
         return refused("The table cannot be described.".to_owned());
     };
     let columns = found.columns.iter().filter(|column| !column.invisible);
-    let names: Vec<_> = columns.map(|column| column.name.clone()).collect();
-    let silent = names.iter().map(|name| ResultColumn {
-        name: name.clone(),
+    let columns: Vec<_> = columns.collect();
+    let silent = columns.iter().map(|column| ResultColumn {
+        name: column.name.clone(),
         database: String::new(),
         table: String::new(),
         column: String::new(),
         ..ResultColumn::default()
     });
     let masking = decide(&plan.analysis, &silent.collect::<Vec<_>>(), rules, false);
-    let columns = names.into_iter().zip(Masking::treatments(&masking));
-    let columns = columns.map(|(name, treatment)| Column {
-        name,
+    let columns = columns.into_iter().zip(Masking::treatments(&masking));
+    let columns = columns.map(|(column, treatment)| Column {
+        name: column.name.clone(),
+        data_type: shown_type(&column.data_type, treatment),
+        nullable: column.nullable,
+        key: match column.key.as_str() {
+            "PRI" => Some("primary"),
+            "UNI" => Some("unique"),
+            "MUL" => Some("index"),
+            _ => None,
+        },
         masked: match treatment {
             Treatment::Show => None,
             Treatment::Partial(_) => Some("partly"),
@@ -164,6 +178,17 @@ pub(super) fn describe_table(
         columns: columns.collect(),
     };
     answer(description, None)
+}
+
+/// The type of an `ENUM` or `SET` holds its values, so a masked one shows only the word. A very
+/// long list says nothing more to an agent.
+fn shown_type(data_type: &str, treatment: &Treatment) -> String {
+    let word = data_type.split('(').next().unwrap_or_default();
+    let is_list = ["enum", "set"].contains(&word);
+    if is_list && (*treatment != Treatment::Show || data_type.len() > MAX_TYPE) {
+        return word.to_owned();
+    }
+    data_type.to_owned()
 }
 
 fn answer(data: impl Serialize, truncated: Option<&'static str>) -> Reply {

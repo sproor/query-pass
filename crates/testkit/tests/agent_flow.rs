@@ -125,8 +125,20 @@ async fn the_structure_needs_no_question_and_holds_no_values() {
         let arguments = json!({"environment": environment, "database": "app_db",
             "table": "user_contacts"});
         let columns = agent.call("describe_table", arguments).await;
-        let expected = json!([{"name": "id"}, {"name": "contact", "masked": "partly"}]);
-        assert_eq!(data(&columns)["columns"], expected);
+        let columns = &data(&columns)["columns"];
+        assert_eq!(
+            (&columns[0]["name"], &columns[0]["masked"]),
+            (&json!("id"), &json!(null))
+        );
+        assert_eq!(columns[0]["nullable"], json!(false));
+        assert!(
+            columns[0]["type"].as_str().unwrap().contains("int"),
+            "{columns}"
+        );
+        assert_eq!(
+            (&columns[1]["name"], &columns[1]["masked"]),
+            (&json!("contact"), &json!("partly"))
+        );
     }
 
     let entries = app.entries().await;

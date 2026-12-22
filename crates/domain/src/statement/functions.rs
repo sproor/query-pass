@@ -9,7 +9,8 @@ use sqlparser::ast::{Function, Ident, ObjectName, ObjectNamePart};
 /// `GET_LOCK`, `LOAD_FILE`, `LAST_INSERT_ID`, `SOURCE_POS_WAIT`), that put values into error texts
 /// (`EXTRACTVALUE`, `UPDATEXML`), that show logins (`USER`, `CURRENT_USER`), and that make long
 /// texts out of nothing (`REPEAT`, `SPACE`): searching in such a text takes minutes, and neither a
-/// time limit nor `KILL` stops MySQL in the middle of a function.
+/// time limit nor `KILL` stops MySQL in the middle of a function. `JSON_VALUE` came with 8.0.21,
+/// so an older server would look for a stored function; `->>` does the same.
 #[rustfmt::skip]
 pub const ALLOWED_FUNCTIONS: &[&str] = &[
     // Aggregates and window functions

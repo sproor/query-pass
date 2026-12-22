@@ -5,8 +5,8 @@ use super::format::hide_emails;
 /// parts of the statement: tables, columns, aliases, functions and numbers of rows and columns.
 pub fn error_text(code: u16, message: &str) -> String {
     let reason = match code {
-        1051 | 1052 | 1054 | 1055 | 1064 | 1066 | 1111 | 1115 | 1146 | 1176 | 1191 | 1222
-        | 1241 | 1242 | 1248 | 1253 | 1305 | 1582 | 3579 => {
+        1051 | 1052 | 1054 | 1055 | 1060 | 1064 | 1066 | 1111 | 1115 | 1140 | 1146 | 1176
+        | 1191 | 1222 | 1235 | 1241 | 1242 | 1248 | 1253 | 1305 | 1582 | 3579 | 3593 => {
             return hide_emails(&format!("MySQL error {code}: {message}"));
         }
         // These name the login and the computer it comes from.
