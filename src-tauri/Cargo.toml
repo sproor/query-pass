@@ -11,9 +11,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-tauri.workspace = true
+tauri = { workspace = true, features = ["tray-icon"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [build-dependencies]
 tauri-build.workspace = true
+
+[dev-dependencies]
+# Not the Tauri plugin: it cannot set the urgency.
+notify-rust = "4.19"

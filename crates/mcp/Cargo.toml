@@ -10,8 +10,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
+[dev-dependencies]
+rmcp = { workspace = true, features = ["client", "transport-io"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [[bin]]
 name = "query-pass-mcp"
 path = "src/main.rs"
+
+[[example]]
+name = "slow_tool"
+test = true

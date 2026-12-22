@@ -61,12 +61,14 @@ Checked on 2026-12-22 against the published sources of the named versions. Rows 
 |------|--------|-------------|
 | With the MySQL dialect, `sqlparser` 0.64 expands `/*!NNNNN ... */` into ordinary tokens and ignores the version number. The syntax tree does not show that a comment was there. MySQL may skip the same text | `src/tokenizer.rs`, `tokenize_comment_hints` | The parser cannot be asked "was there an executable comment?". The comment must be found in the token stream before parsing, with that expansion switched off (Task 7) |
 | `sqlparser` keeps `/*+ ... */` in `optimizer_hints` only right after `SELECT`, `INSERT`, `UPDATE`, `DELETE`. Elsewhere it is silently skipped | `src/parser/mod.rs`, `maybe_parse_optimizer_hints` | Hints are also refused from the token stream |
+| `sqlparser` cannot read some valid MySQL at all: `INTO OUTFILE` and `INTO DUMPFILE`, `INTO @x` after `FROM`, `LOCK IN SHARE MODE`, `FOR UPDATE OF` with several tables, `EXPLAIN FORMAT=TRADITIONAL`, units such as `MINUTE_SECOND` in `INTERVAL`, the function `INTERVAL()`, `TABLE t`. `INTO @x` before `FROM` is read and kept | experiment, `parser_behaviour.rs` | Agents are refused all of them. In the user's editor they are unreadable: a profile picked by hand and a confirmation (Task 8) |
 | `derive_dialect!` can switch off one dialect feature and keep the MySQL type identity | `src/dialect/mod.rs` | No hand-written dialect wrapper is needed |
 | `sqlparser` ends the `--` marker on Unicode whitespace; MySQL uses ASCII whitespace and control characters | `src/tokenizer.rs` | Agent SQL with any comment, control character or non-ASCII whitespace outside a string is refused |
 | `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES` and similar SQL modes change how the server reads quotes | `sql/sql_lex.cc` | The session's `sql_mode` is cleaned before any query (Task 15) |
 | For a subquery in `FROM` or a CTE, merged or materialized, MySQL reports the real table but the column's **alias**: `SELECT id FROM (SELECT DISTINCT email AS id FROM users) t` looks like `users.id` | `sql/sql_tmp_table.cc` `create_tmp_field_from_field`; `sql/item.cc` `Item_field::set_field` | Metadata alone would leak. SQL analysis is the main source, metadata may only add a mask (Tasks 10, 11) |
-| For `UNION` and expressions MySQL reports no source. For a view it reports the view, not the table under it | `sql/item.cc`, `init_make_field`, `Item_view_ref` | Views are analysed through their definition |
+| For `UNION` and expressions MySQL reports no table; the column name it gives is the alias. For a view it reports the view, not the table under it | `sql/item.cc`, `init_make_field`, `Item_view_ref` | Views are analysed through their definition |
 | `information_schema.COLUMNS.PRIVILEGES` uses the session's active roles | `sql/item_strfunc.cc`, `sql_authorization.cc` `fill_effective_table_privileges` | After `SET ROLE ALL` it gives true rights per column, with no parsing of `SHOW GRANTS` for `SELECT`, `INSERT`, `UPDATE` |
+| Without `SHOW VIEW`, `information_schema.VIEWS.VIEW_DEFINITION` is an empty string, not `NULL` | experiment, `server_behaviour.rs` | An empty definition means "cannot be read" (Task 15) |
 | `SHOW GRANTS` without `USING` includes the active roles | `sql_authorization.cc` `mysql_show_grants` | Used only for `DELETE` and structure changes |
 | `mysql_async` 0.37 always asks for multi-statement support, but the server refuses several statements in a prepared one | `src/opts/mod.rs`; `sql/sql_prepare.cc` | Agent queries and plain reads always use the prepared protocol |
 | `mysql_async` runs its `setup` list from last to first | `src/conn/mod.rs`, `run_setup_commands` | Session preparation is done by explicit calls, not by that list |
@@ -77,12 +79,15 @@ Checked on 2026-12-22 against the published sources of the named versions. Rows 
 | Some errors hold a value from the table: `UUID_TO_BIN(email)` in `WHERE` gives `Incorrect string value: '<the email>'` | experiment | Columns used outside the result also decide whether the error text is hidden (Tasks 10, 11) |
 | The server closes a connection whose client stops reading for `net_write_timeout`, 60 seconds by default | experiment | The user's session raises it (Task 17) |
 | Plain `EXPLAIN` follows the server's `explain_format`. `TREE` prints values from the table | experiment | Only the 12 traditional columns are shown (Task 11) |
-| A long `OR`, `+` or `UNION` chain becomes an equally deep tree; the parser's depth limit does not count it. On a 2 MiB stack a debug build overflows after 110 `UNION` parts or 366 `OR` terms, and that ends the whole process. On 64 MiB it survives 3700 and 12100 | experiment with `sqlparser` 0.64.0 | Parsing has its own thread and a size limit (Task 7) |
+| A long `OR`, `+` or `UNION` chain becomes an equally deep tree; the parser's depth limit does not count it. `sqlparser` protects its own parsing, printing and visitor from a stack overflow, but not cloning or freeing a tree, and a walk of our own is not protected either. On a 2 MiB stack a debug build overflows when it clones about 110 `UNION` parts or 366 `OR` terms, or frees about 21000, and that ends the whole process. On 64 MiB cloning survives 3700 and 12100 | experiment with `sqlparser` 0.64.0 | Parsing has its own thread and a size limit (Task 7) |
 | AppArmor refuses signals to `mysqld` from a shell started by the Claude desktop app, `SIGKILL` included. If its data directory is deleted while it runs, `mysqld` writes errors to its log without end | experiment | Test servers are stopped through their own socket before anything is deleted (Task 2) |
 | `rmcp` 3.16: `#[tool_router]`, `#[tool]`, `#[tool_handler]`, `Parameters<T>`, `ServerHandler`, `ServiceExt::serve`, `transport::stdio()`, `RequestContext::ct` for cancellation, `client_info()`. Needs feature `transport-io` | crate source and tests | Task 28 uses these names. Examples for versions 0.x to 2.x do not apply |
 | On GNOME Wayland, GTK 3 ignores "keep above" and "urgent" | GTK 3.24.41 `gdkwindow-wayland.c` | `always_on_top` does nothing here |
 | Mutter 46 gives focus to a newly created window when it has no launch information, unless focus mode is `strict`. This machine uses `smart` | Mutter 46.2 `window.c`, `window_state_on_map` | A new approval window should open in front. It can later be covered by other windows, so a notification is needed too (Task 5) |
-| Claude Code waits up to about 28 hours for a tool call, with a 30-minute idle limit for stdio. Codex stops after 60 seconds by default (`tool_timeout_sec`) | Claude Code and Codex documentation | Codex needs `tool_timeout_sec = 180` in its config |
+| Claude Code 2.1.334 and Codex 0.179.0 both wait for a 150-second answer with default settings. Codex documents a default of 60 seconds for `tool_timeout_sec`; this version does not stop there, with or without progress reports. A limit that is set is kept, and progress does not extend it | experiment, `slow_tool.rs` | `tool_timeout_sec = 180` stays in the README for Codex, so the wait does not depend on its version |
+| Both agents ask for progress. When either gives up, it sends `notifications/cancelled` at once, and `RequestContext::ct` is cancelled | experiment, `slow_tool.rs` | An abandoned request can close its approval (Tasks 23, 24, 28) |
+| A Tauri process with a tray icon and no windows stays alive, also after its last window closes, when `ExitRequested` without a code is prevented. `AppHandle::exit` carries a code and still works. The desktop accepts the tray icon from both `libappindicator` and `linux-ksni`; a new window reports that it got the focus | experiment, `approval_probe.rs` | Task 24 is built as planned. The choice of the tray feature waits for the user's check |
+| `tauri-plugin-notification` 2.8.1 can report a click but cannot set the urgency; `notify-rust` can do both. GNOME closes a notification when the connection that sent it ends | crate source, `src/desktop.rs` | The app uses `notify-rust` directly and keeps the handle while the request waits (Task 24) |
 | MySQL 8.0.46 is installed here, and its AppArmor profile lets the owner use `/tmp` | `/etc/apparmor.d/usr.sbin.mysqld` | Tests can start their own server without Docker. The GitHub runner image has MySQL 8.0.46 as well |
 
 ## Decisions Made in This Plan
@@ -163,7 +168,7 @@ Result: an empty app window opens, tests can start their own MySQL, and the risk
   - Verify: run every command of the workflow locally; after the push the run is green (`gh run watch`)
   - Logging: `LOG_LEVEL=debug` in the test step
 
-- [ ] **Task 4: Check of the parser and the server** (short experiment, kept as tests)
+- [x] **Task 4: Check of the parser and the server** (short experiment, kept as tests)
   - Files: `crates/domain/tests/parser_behaviour.rs`, `crates/testkit/tests/server_behaviour.rs`
   - Do: turn the "Verified Facts" about `sqlparser` and MySQL into tests. Parser: executable comments, hints in every position, `INTO OUTFILE` and `INTO @x`, locking reads, CTE, recursive CTE, window functions, `JSON_TABLE`, `->>`, index hints, `INTERVAL`, `GROUP_CONCAT ... SEPARATOR`, `EXPLAIN FORMAT=...`. Server: rights before and after `SET ROLE ALL`; `COLUMNS.PRIVILEGES` for a role; `SHOW GRANTS` with active roles; column metadata for a plain table, alias, merged and materialized subquery, CTE, `UNION`, view; column order of `*` over `USING`, `NATURAL JOIN` and `RIGHT JOIN`; what a read-only session and a read-only transaction each refuse; `EXPLAIN` with `explain_format=TREE`; several statements in a prepared one; `VIEW_DEFINITION` with and without `SHOW VIEW`; `EXPLAIN` in the prepared protocol.
   - Result: every row about the parser and the server is confirmed or corrected in this plan
@@ -173,17 +178,17 @@ Result: an empty app window opens, tests can start their own MySQL, and the risk
   - Logging: none beyond test output
   - If a fact is wrong: update "Verified Facts" and the tasks that rely on it before going on
 
-- [ ] **Task 5: Check of the background process and the approval window** (short experiment)
+- [x] **Task 5: Check of the background process and the approval window** (short experiment)
   - Files: `src-tauri/examples/approval_probe.rs`
   - Do: start Tauri with no windows and a tray icon, keep it alive by preventing exit when the last window closes, and after 10 seconds create a small window and send a critical desktop notification. Try it with the `libappindicator` and `linux-ksni` tray features. It ends by itself after a minute.
   - Result: the probe runs, stays alive without windows and reports each window and tray event. Whether it looks right is checked by the user at the end, with four questions: does the window open in front, does it get focus, does a click on the notification bring it back when covered, does the tray icon appear
   - Depends on: 1
   - Tests: none
-  - Verify: `cargo run -p query-pass --example approval_probe` exits cleanly and its log shows the window created and the notification accepted
+  - Verify: `cargo run -p query-pass --example approval_probe`, then the same with `--features tauri/linux-ksni`, exits cleanly and its log shows the window created and the notification accepted
   - Logging: `INFO` with the time each window event arrives
   - Until the user's check, build Task 24 on what the sources say: a new window plus a critical notification. If the window then stays behind: try running the app through XWayland (`GDK_BACKEND=x11`), where "keep above" works, and ask the user to choose
 
-- [ ] **Task 6: Check of the agents' waiting time** (short experiment)
+- [x] **Task 6: Check of the agents' waiting time** (short experiment)
   - Files: `crates/mcp/examples/slow_tool.rs`
   - Do: an `rmcp` stdio server with one tool that answers after 150 seconds, reports progress every 10 seconds when the client gave a progress token, and logs cancellation through `RequestContext::ct`. Connect it to Claude Code and to Codex through temporary configuration (`claude -p --mcp-config <file>`, `codex exec -c ...`), without changing the user's own settings, first with default settings, then with `tool_timeout_sec = 180` for Codex.
   - Result: known settings for both agents, and whether each one tells the server when it gives up
@@ -217,7 +222,7 @@ Result: `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` print
   - Do: `kind.rs` sorts a statement into plain read, unproven read, inspection (`SHOW`, `DESCRIBE`, `EXPLAIN` without `ANALYZE`), change, unsupported (`BEGIN`, `COMMIT`, `ROLLBACK`, `USE`, `SET`, `LOCK TABLES`) or unreadable. It uses the same analysis as the allowlist but not `ReadStatement::parse`, because agents are refused things that are harmless in the user's hands: ordinary comments and system databases do not change the kind. An unproven read is one fully parsed query without `INTO`, a locking read or an executable comment, but with a function that is not on the list, an optimizer hint or a user variable; the kind carries the reason. Everything else that is not proven to be a read counts as a change. `write.rs` gives target tables, required right and warnings (no `WHERE`, `DROP`, `TRUNCATE`). `split.rs` finds the statement at a cursor position or takes the selection.
   - Result: `classify(sql)` and `statement_at(text, cursor, selection)`
   - Depends on: 7
-  - Tests: `UPDATE` with and without `WHERE`; a `SELECT` with an unknown function is an unproven read and names the function; a `SELECT` with an ordinary comment stays a plain read; `SELECT ... FOR UPDATE`, `SELECT ... INTO OUTFILE` and `/*!50000 DELETE ... */` count as changes; `;` inside a string, a comment and backticks does not split; cursor before, inside, after and between statements
+  - Tests: `UPDATE` with and without `WHERE`; a `SELECT` with an unknown function is an unproven read and names the function; a `SELECT` with an ordinary comment stays a plain read; `SELECT ... FOR UPDATE`, `SELECT id INTO @x FROM t` and `/*!50000 DELETE ... */` count as changes; `SELECT ... INTO OUTFILE` and `LOCK IN SHARE MODE` are unreadable, so they never run without a confirmation; `;` inside a string, a comment and backticks does not split; cursor before, inside, after and between statements
   - Verify: `cargo test -p query-pass-domain --test statement_kind --test statement_split`
   - Logging: `DEBUG` with the kind and the warnings
 
@@ -494,5 +499,6 @@ Done once, after Task 33, without an AI session looking at real data. The implem
 
 - Personal data inside JSON documents and free text is masked only when the column's own name matches a rule.
 - `EXPLAIN` is available to agents only in its table form.
+- Some valid MySQL cannot be read by the parser, for example `INTERVAL '1:30' MINUTE_SECOND` and `TABLE t`. Agents are refused; the user picks the profile by hand and confirms.
 - The editor has no transactions across several statements.
 - Tunnels need a key that works without typing a passphrase into `ssh` itself; the desktop key agent is fine.

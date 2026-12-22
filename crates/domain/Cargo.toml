@@ -12,3 +12,6 @@ workspace = true
 
 [dependencies]
 
+
+[dev-dependencies]
+sqlparser.workspace = true
