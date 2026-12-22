@@ -3,6 +3,7 @@
 
 mod command;
 mod manager;
+mod processes;
 mod tunnel;
 
 pub use manager::SshTunnels;

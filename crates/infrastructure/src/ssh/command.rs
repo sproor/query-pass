@@ -3,7 +3,9 @@ use query_pass_domain::profile::ConnectionSettings;
 const OPTIONS: [&str; 7] = [
     // Never ask: there is no terminal to answer in.
     "BatchMode=yes",
-    "ExitOnForwardFailure=yes",
+    // The user's configuration can have forwards of its own for this host, and their ports can be
+    // taken by another `ssh`. Whether ours works is checked in any case.
+    "ExitOnForwardFailure=no",
     "ConnectTimeout=10",
     "ServerAliveInterval=15",
     "ServerAliveCountMax=3",

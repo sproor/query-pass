@@ -54,6 +54,20 @@ time.sleep(1)' "$port" 2>/dev/null &
         sleep 0.6
         fail "bind [127.0.0.1]:$port: Address already in use"
         ;;
+    forward-of-user*)
+        # A `LocalForward` of the user, whose port another ssh has.
+        printf '%s\r\n' "bind [127.0.0.1]:3307: Address already in use" \
+            "channel_setup_fwd_listener_tcpip: cannot listen to port: 3307" \
+            "Could not request local forwarding." >&2
+        listen 60
+        ;;
+    held-once*)
+        ((starts > 1)) && listen 60
+        # It goes on although it has no forward.
+        printf '%s\r\n' "bind [127.0.0.1]:$port: Address already in use" \
+            "channel_setup_fwd_listener_tcpip: cannot listen to port: $port" >&2
+        exec sleep 60
+        ;;
     unknown*) fail "No ED25519 host key is known for $destination and you have requested strict checking." \
         "Host key verification failed." ;;
     changed*) fail "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @" \

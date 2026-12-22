@@ -5,7 +5,10 @@ use query_pass_domain::{
     profile::{Connection, ConnectionSettings, Environment, ProfileId, Tls},
 };
 use tempfile::TempDir;
-use tokio::{net::TcpStream, time::sleep};
+use tokio::{
+    net::TcpStream,
+    time::{sleep, timeout},
+};
 
 use super::{SshTunnels, command::arguments};
 
@@ -73,7 +76,7 @@ fn arguments_are_exact() {
 
     assert_eq!(
         written,
-        "-N -L 127.0.0.1:40000:db.example.com:3306 -o BatchMode=yes -o ExitOnForwardFailure=yes \
+        "-N -L 127.0.0.1:40000:db.example.com:3306 -o BatchMode=yes -o ExitOnForwardFailure=no \
          -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
          -o ControlMaster=no -o ControlPath=none -- app_user@gate.example.com"
     );
@@ -223,6 +226,51 @@ async fn closing_ends_the_process() {
 
     let _address = fake.tunnels.address_for(&connection).await.unwrap();
     fake.tunnels.close_all();
-    sleep(Duration::from_millis(200)).await;
+    // The runtime does nothing here, as when the app ends at once.
+    std::thread::sleep(Duration::from_millis(100));
     assert!(!fake.is_running());
+}
+
+#[tokio::test]
+async fn the_end_of_the_app_ends_a_tunnel_that_still_opens() {
+    let fake = fake();
+    let connection = through(Some("slow"));
+    let tunnels = fake.tunnels.clone();
+    let opening = tokio::spawn(async move { tunnels.address_for(&connection).await });
+    while fake.starts().is_empty() {
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    fake.tunnels.close_all();
+    std::thread::sleep(Duration::from_millis(100));
+
+    assert!(!fake.is_running());
+    assert!(opening.await.unwrap().is_err());
+    assert!(fake.address("works").await.is_err());
+    assert_eq!(fake.starts().len(), 1);
+}
+
+/// Otherwise nobody with a `LocalForward` for this host could have two connections through it.
+#[tokio::test]
+async fn a_taken_port_of_the_users_own_forward_does_not_matter() {
+    let fake = fake();
+
+    let address = fake.address("forward-of-user").await.unwrap();
+
+    assert!(
+        TcpStream::connect(("127.0.0.1", address.port))
+            .await
+            .is_ok()
+    );
+    assert_eq!(fake.starts().len(), 1);
+}
+
+#[tokio::test]
+async fn an_ssh_that_goes_on_without_our_port_is_replaced() {
+    let fake = fake();
+
+    let opened = timeout(Duration::from_secs(10), fake.address("held-once")).await;
+
+    assert!(opened.unwrap().is_ok());
+    assert_eq!(fake.starts().len(), 2);
 }

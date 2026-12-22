@@ -1,9 +1,11 @@
 use std::{
     ffi::OsStr,
     fs,
+    future::poll_fn,
     net::Ipv4Addr,
+    pin::pin,
     process::Stdio,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -14,12 +16,15 @@ use query_pass_domain::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     net::TcpListener,
-    process::{Child, Command},
+    process::Command,
     task::JoinHandle,
     time::{Instant, sleep, sleep_until, timeout},
 };
 
-use super::command::arguments;
+use super::{
+    command::arguments,
+    processes::{Process, Processes, end, lock},
+};
 
 /// How often another port is tried when the first one was taken in the meantime.
 const ATTEMPTS: usize = 5;
@@ -32,6 +37,7 @@ const KEPT_OUTPUT: usize = 8 * 1024;
 #[derive(Debug)]
 pub(super) struct Tunnel {
     pub(super) port: u16,
+    process: Process,
     usage: Arc<Mutex<Usage>>,
     watcher: JoinHandle<()>,
 }
@@ -55,13 +61,10 @@ impl Drop for Lease {
     }
 }
 
-fn lock(usage: &Mutex<Usage>) -> MutexGuard<'_, Usage> {
-    usage.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Drop for Tunnel {
     fn drop(&mut self) {
-        // The watcher owns the process, which is killed together with it.
+        // Not left to a task: the app can end before the task runs.
+        end(&self.process);
         self.watcher.abort();
     }
 }
@@ -69,6 +72,7 @@ impl Drop for Tunnel {
 impl Tunnel {
     pub(super) async fn open(
         program: &OsStr,
+        processes: &Processes,
         settings: &ConnectionSettings,
         destination: &str,
         idle_limit: Duration,
@@ -76,7 +80,7 @@ impl Tunnel {
         for _ in 0..ATTEMPTS {
             let port = free_port().await?;
             let arguments = arguments(settings, destination, port);
-            let opening = start(program, &arguments, destination, port);
+            let opening = start(program, processes, &arguments, destination, port);
             match timeout(OPEN_LIMIT, opening).await {
                 Err(_) => return Err(TunnelError::TooSlow),
                 Ok(Err(TunnelError::NoFreePort)) => {}
@@ -89,15 +93,21 @@ impl Tunnel {
         Err(TunnelError::NoFreePort)
     }
 
-    fn watch(process: Child, port: u16, id: &ProfileId, idle_limit: Duration) -> Self {
+    fn watch(process: Process, port: u16, id: &ProfileId, idle_limit: Duration) -> Self {
         let usage = Arc::new(Mutex::new(Usage {
             leases: 0,
             last_used: Instant::now(),
             closed: false,
         }));
-        let watcher = tokio::spawn(watch(process, Arc::clone(&usage), id.clone(), idle_limit));
+        let watcher = tokio::spawn(watch(
+            Arc::clone(&process),
+            Arc::clone(&usage),
+            id.clone(),
+            idle_limit,
+        ));
         Self {
             port,
+            process,
             usage,
             watcher,
         }
@@ -115,11 +125,11 @@ impl Tunnel {
 }
 
 /// Waits until the process ends or nobody has used the tunnel for a while.
-async fn watch(mut process: Child, usage: Arc<Mutex<Usage>>, id: ProfileId, idle_limit: Duration) {
+async fn watch(process: Process, usage: Arc<Mutex<Usage>>, id: ProfileId, idle_limit: Duration) {
     loop {
         let deadline = lock(&usage).last_used + idle_limit;
         tokio::select! {
-            _ = process.wait() => {
+            () = ended(&process) => {
                 lock(&usage).closed = true;
                 tracing::warn!(connection = %id, "tunnel lost");
                 return;
@@ -130,12 +140,23 @@ async fn watch(mut process: Child, usage: Arc<Mutex<Usage>>, id: ProfileId, idle
                     usage.last_used = Instant::now();
                 } else if usage.last_used + idle_limit <= Instant::now() {
                     usage.closed = true;
+                    end(&process);
                     tracing::info!(connection = %id, "idle tunnel closed");
                     return;
                 }
             }
         }
     }
+}
+
+/// The process is locked only for a moment each time, so it can be ended meanwhile.
+async fn ended(process: &Process) {
+    poll_fn(|context| {
+        let mut process = lock(process);
+        let waiting = pin!(process.wait());
+        waiting.poll(context).map(|_| ())
+    })
+    .await;
 }
 
 async fn free_port() -> Result<u16, TunnelError> {
@@ -149,37 +170,41 @@ async fn free_port() -> Result<u16, TunnelError> {
 /// Starts `ssh` and waits until it listens on the port.
 async fn start(
     program: &OsStr,
+    processes: &Processes,
     arguments: &[String],
     destination: &str,
     port: u16,
-) -> Result<Child, TunnelError> {
-    let mut process = Command::new(program)
+) -> Result<Process, TunnelError> {
+    let mut command = Command::new(program);
+    command
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| TunnelError::NotStarted(error.to_string()))?;
+        .stderr(Stdio::piped());
+    let process = processes.start(&mut command)?;
     // Read to the end of the process, otherwise it would stop once the pipe is full.
-    let output = process
-        .stderr
-        .take()
-        .map(|stderr| tokio::spawn(last_output(stderr)));
+    let output = Output::default();
+    let stderr = lock(&process).stderr.take();
+    let reading = stderr.map(|stderr| tokio::spawn(read(stderr, output.clone())));
 
     loop {
-        let ended = process
-            .try_wait()
-            .map_err(|error| TunnelError::Ended(error.to_string()))?;
-        if ended.is_some() {
-            let output = match output {
-                Some(output) => output.await.unwrap_or_default(),
-                None => String::new(),
-            };
-            return Err(explain(&output, destination));
+        let (status, id) = {
+            let mut process = lock(&process);
+            (process.try_wait(), process.id())
+        };
+        let status = status.map_err(|error| TunnelError::Ended(error.to_string()))?;
+        if status.is_some() {
+            if let Some(reading) = reading {
+                let _ = reading.await;
+            }
+            return Err(explain(&output.text(), destination, port));
         }
-        if process.id().is_some_and(|process| listens(process, port)) {
+        if id.is_some_and(|id| listens(id, port)) {
             return Ok(process);
+        }
+        // `ssh` goes on without the forward.
+        if is_taken(&output.whole_lines(), port) {
+            return Err(TunnelError::NoFreePort);
         }
         sleep(POLL).await;
     }
@@ -206,21 +231,46 @@ fn listens(process: u32, port: u16) -> bool {
     })
 }
 
-async fn last_output(mut stderr: impl AsyncRead + Unpin) -> String {
-    let mut kept = Vec::new();
+/// The last that `ssh` has written.
+#[derive(Debug, Clone, Default)]
+struct Output(Arc<Mutex<Vec<u8>>>);
+
+impl Output {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&lock(&self.0)).into_owned()
+    }
+
+    /// Without a line that is still being written: half of a port is another port.
+    fn whole_lines(&self) -> String {
+        let mut text = self.text();
+        text.truncate(text.rfind('\n').map_or(0, |end| end + 1));
+        text
+    }
+}
+
+async fn read(mut stderr: impl AsyncRead + Unpin, output: Output) {
     let mut buffer = [0; 1024];
     while let Ok(count @ 1..) = stderr.read(&mut buffer).await {
+        let mut kept = lock(&output.0);
         kept.extend_from_slice(&buffer[..count]);
         let extra = kept.len().saturating_sub(KEPT_OUTPUT);
         kept.drain(..extra);
     }
-    String::from_utf8_lossy(&kept).into_owned()
+}
+
+/// Whether `ssh` says that another program has this port. The configuration of the user can name
+/// more ports, and those do not matter.
+fn is_taken(output: &str, port: u16) -> bool {
+    let listen = format!("cannot listen to port: {port}");
+    let bind = format!("]:{port}: Address already in use");
+    let mut lines = output.lines().map(str::trim);
+    lines.any(|line| line.ends_with(&listen) || line.ends_with(&bind))
 }
 
 /// `ssh` has one exit code for everything, so the reason is only in its text.
-fn explain(output: &str, destination: &str) -> TunnelError {
+fn explain(output: &str, destination: &str, port: u16) -> TunnelError {
     let says = |text: &str| output.contains(text);
-    if says("Address already in use") || says("cannot listen to port") {
+    if is_taken(output, port) {
         TunnelError::NoFreePort
     } else if says("REMOTE HOST IDENTIFICATION HAS CHANGED") {
         TunnelError::HostKeyChanged
