@@ -44,9 +44,14 @@ impl CheckedRead {
         catalog: &Catalog,
         database: Option<&str>,
     ) -> Result<Self, CheckError> {
-        let problem = problems(statement.tables(), catalog, database)
-            .into_iter()
-            .next();
+        let problem = problems(
+            statement.tables(),
+            statement.with_names(),
+            catalog,
+            database,
+        )
+        .into_iter()
+        .next();
         match problem {
             Some(problem) => {
                 tracing::debug!("statement refused because of a table or view");
@@ -68,17 +73,18 @@ impl CheckedRead {
     }
 }
 
-/// The first view behind these tables that calls a function outside the list. For the user it
-/// makes a read unproven. A view that cannot be read is no reason to ask.
+/// The first view behind these tables that could do more than read. For the user it makes a read
+/// unproven. A view whose definition the login may not see is no reason to ask.
 pub(super) fn called_function<'a>(
     tables: impl IntoIterator<Item = &'a TableRef>,
+    with_names: &[TableRef],
     catalog: &Catalog,
     database: Option<&str>,
 ) -> Option<StatementError> {
-    problems(tables, catalog, database)
+    problems(tables, with_names, catalog, database)
         .into_iter()
         .find_map(|problem| match problem {
-            CheckError::View { view, reason } if reason.effect() == Effect::Unproven => {
+            CheckError::View { view, reason } if reason.effect() >= Effect::Unproven => {
                 Some(StatementError::View {
                     view,
                     reason: Box::new(reason),
@@ -88,17 +94,28 @@ pub(super) fn called_function<'a>(
         })
 }
 
+/// `with_names` are looked at only where the catalog has a view of that name.
 fn problems<'a>(
     tables: impl IntoIterator<Item = &'a TableRef>,
+    with_names: &[TableRef],
     catalog: &Catalog,
     database: Option<&str>,
 ) -> Vec<CheckError> {
     let mut problems = Vec::new();
     let mut seen = HashSet::new();
+    let views = |names: &[TableRef], database: Option<&str>| {
+        let is_view = |name: &&TableRef| {
+            let found = database.and_then(|database| catalog.table(database, &name.name));
+            found.is_some_and(|table| table.view.is_some())
+        };
+        names.iter().filter(is_view).cloned().collect::<Vec<_>>()
+    };
     // Each table with the database of the place that names it, and the view it is named in.
     let mut left: Vec<_> = tables
         .into_iter()
-        .map(|table| (table.clone(), database.map(str::to_owned), None::<String>))
+        .cloned()
+        .chain(views(with_names, database))
+        .map(|table| (table, database.map(str::to_owned), None::<String>))
         .collect();
     left.reverse();
 
@@ -120,10 +137,10 @@ fn problems<'a>(
         let Some(view) = &found.view else {
             continue;
         };
-        let name = format!("{database}.{}", found.name);
-        if !seen.insert(name.clone()) {
+        if !seen.insert((database.clone(), found.name.clone())) {
             continue;
         }
+        let name = format!("{database}.{}", found.name);
 
         let read = match &view.definition {
             Some(definition) => on_large_stack(|| findings(definition)),
@@ -131,13 +148,15 @@ fn problems<'a>(
         };
         match read {
             Ok(Findings {
-                tables,
+                mut tables,
+                with_names,
                 problems: found,
             }) => {
                 problems.extend(found.into_iter().map(|reason| CheckError::View {
                     view: name.clone(),
                     reason,
                 }));
+                tables.extend(views(&with_names, Some(&database)));
                 let inner = tables.into_iter().rev();
                 left.extend(inner.map(|table| (table, Some(database.clone()), Some(name.clone()))));
             }
@@ -171,13 +190,22 @@ fn read_definition(definition: &str) -> Result<(Query, Findings), StatementError
         (Some(Statement::Query(query)), true) => *query,
         _ => return Err(StatementError::NotARead),
     };
-    let Findings { tables, problems } = allowlist::check(&query);
+    let Findings {
+        tables,
+        with_names,
+        problems,
+    } = allowlist::check(&query);
     let mut all = tokens::findings(&source);
     all.extend(problems);
-    // Changes how the server works, not what it reads.
-    all.retain(|problem| *problem != StatementError::Modifier);
+    // The first changes how the server works, not what it reads. The second is a column of
+    // unknown origin.
+    let is_harmless = |problem: &StatementError| {
+        matches!(problem, StatementError::Modifier | StatementError::RowId)
+    };
+    all.retain(|problem| !is_harmless(problem));
     let findings = Findings {
         tables,
+        with_names,
         problems: all,
     };
     Ok((query, findings))

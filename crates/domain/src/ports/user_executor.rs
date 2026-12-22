@@ -98,6 +98,8 @@ pub enum ExecuteError {
          not. Look at the data before you run it again"
     )]
     Unknown,
+    #[error("a `?` outside quotes stands for a value that is missing: write the value itself")]
+    Placeholder,
     #[error("LOAD DATA LOCAL is not supported: the app sends no files from this computer")]
     LocalFile,
     #[error("stopped")]

@@ -31,7 +31,6 @@ use target::Candidates;
 const CONFIRMATION_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// The login has no right to a database, a table, a column or a routine.
 const ACCESS_ERRORS: [u16; 4] = [1044, 1142, 1143, 1370];
-const NO_DATABASE: u16 = 1046;
 
 /// What the user wants to run.
 #[derive(Debug, Clone)]
@@ -216,15 +215,6 @@ where
                     run_as: RunAs::Read,
                 };
                 let finished = self.run(&request.run, order).await;
-                // `SHOW TABLES` and a few others need a database, although they name no table.
-                if request.database.is_none() && needs_database(&finished) {
-                    let databases = candidates.databases();
-                    if !databases.is_empty() {
-                        self.state().running.remove(&request.run);
-                        let choose = NoTarget::ChooseDatabase(databases);
-                        return Ok(Prepared::NoTarget(choose));
-                    }
-                }
                 self.remember(&request.run, &finished).await;
                 return Ok(Prepared::Finished(finished));
             }
@@ -431,16 +421,6 @@ fn is_fresh(waiting: &Waiting, now: SystemTime) -> bool {
     // A clock that went back gives an error. Then the age is not known.
     let age = now.duration_since(waiting.since);
     age.is_ok_and(|age| age < CONFIRMATION_LIMIT)
-}
-
-fn needs_database(finished: &Finished) -> bool {
-    matches!(
-        finished.result,
-        Err(RunError::Execute(ExecuteError::Server {
-            code: NO_DATABASE,
-            ..
-        }))
-    )
 }
 
 fn outcome(result: &Result<Answer, RunError>) -> Outcome {

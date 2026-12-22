@@ -31,44 +31,81 @@ fn email(value: &str) -> Option<String> {
     usual.then(|| format!("{first}***@***.{ending}"))
 }
 
+/// What stands for the `@` of an address in ordinary texts, links and HTML.
+const AT_SIGNS: [&str; 9] = [
+    "@", "\u{ff20}", "\u{fe6b}", "%40", "%2540", "&#64;", "&#x40;", "&commat;", "\\u0040",
+];
+
 /// Replaces every address in a text. The last line of defence: it works on values, whatever the
 /// analysis of the columns has concluded.
+///
+/// The whole unbroken piece around the sign goes, whatever is in it. Anything finer would have to
+/// know every way to write an address.
 pub fn hide_emails(text: &str) -> String {
+    let is_quote = |c: char| "\"'`\u{ab}\u{bb}\u{2018}\u{2019}\u{201c}\u{201d}\u{201e}".contains(c);
+    let is_border = |c: char| c.is_whitespace() || is_quote(c) || ",;<>(){}".contains(c);
+
     let mut hidden = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find('@') {
-        let (before, after) = (&rest[..at], &rest[at + 1..]);
-        let is_local = |c: char| c.is_alphanumeric() || "._%+-'!#$&*/=?^`{|}~".contains(c);
-        let is_domain = |c: char| c.is_alphanumeric() || "-.".contains(c);
+    while let Some((at, sign)) = first_sign(rest) {
+        let (before, after) = (&rest[..at], &rest[at + sign..]);
         let start = before
             .char_indices()
             .rev()
-            .take_while(|(_, c)| is_local(*c))
-            .last()
-            .map_or(at, |(index, _)| index);
-        let end = after.find(|c| !is_domain(c)).unwrap_or(after.len());
-        let domain = after[..end].trim_end_matches(['.', '-']);
-
-        // `root@localhost` is no address, and neither is what is left of a masked one.
-        let ending = domain.rsplit_once('.').filter(|(host, _)| !host.is_empty());
-        let Some((_, ending)) = ending else {
-            hidden.push_str(&rest[..=at]);
-            rest = after;
-            continue;
-        };
-        // A quote in front of the address does not belong to it.
-        let local = before[start..].trim_start_matches(|c: char| !c.is_alphanumeric());
-        hidden.push_str(&before[..at - local.len()]);
-        if local.chars().count() >= 3 {
-            hidden.extend(local.chars().find(|c| c.is_alphanumeric()));
+            .find(|(_, c)| is_border(*c))
+            .map_or(0, |(index, c)| index + c.len_utf8());
+        // Another sign in the same piece can hold a border itself: `&#64;`.
+        let mut end = 0;
+        loop {
+            let piece = &after[end..];
+            let border = piece.find(is_border).unwrap_or(piece.len());
+            match first_sign(piece) {
+                Some((next, sign)) if next <= border => end += next + sign,
+                _ => {
+                    end += border;
+                    break;
+                }
+            }
         }
-        hidden.push_str("***@***.");
-        let usual = (2..=6).contains(&ending.len()) && ending.is_ascii();
-        hidden.push_str(if usual { ending } else { "***" });
-        rest = &after[domain.len()..];
+
+        hidden.push_str(&before[..start]);
+        let piece = &rest[start..at + sign + end];
+        let local = &before[start..];
+        // `"odd name"@example.com`, but not `"@type"`.
+        let has_quoted_local =
+            local.is_empty() && before.ends_with(is_quote) && after[..end].contains(['.', '[']);
+        let has_local = local.contains(|c: char| !c.is_ascii_punctuation());
+        // `@name` and a lone `@` are no addresses.
+        let is_address = has_local || has_quoted_local;
+        hidden.push_str(&if is_address {
+            hidden_address(piece)
+        } else {
+            piece.to_owned()
+        });
+        rest = &after[end..];
     }
     hidden.push_str(rest);
     hidden
+}
+
+/// The place and the length of the first sign.
+fn first_sign(text: &str) -> Option<(usize, usize)> {
+    text.char_indices().find_map(|(index, _)| {
+        let starts = |sign: &str| {
+            let part = text.as_bytes().get(index..index + sign.len());
+            part.is_some_and(|part| part.eq_ignore_ascii_case(sign.as_bytes()))
+        };
+        let sign = AT_SIGNS.into_iter().find(|sign| starts(sign))?;
+        Some((index, sign.len()))
+    })
+}
+
+/// A usual address keeps its first letter, its ending and the punctuation of the sentence.
+fn hidden_address(piece: &str) -> String {
+    let address = piece.trim_end_matches(['.', ':', '!', '?']);
+    let ending = &piece[address.len()..];
+    let shown = email(address).unwrap_or_else(|| "***@***".to_owned());
+    shown + ending
 }
 
 /// `+1 202 555 0142` gives `***42`.
@@ -140,27 +177,55 @@ mod tests {
                 "ivy@example.com;oscar@example.org",
                 "i***@***.com;o***@***.org",
             ),
-            ("al@example.com", "***@***.com"),
-            ("\"odd name\"@example.com", "\"odd name\"***@***.com"),
+            ("Ends with ivy@example.com.", "Ends with i***@***.com."),
+            // Everything unusual goes as a whole.
+            ("al@example.com", "***@***"),
+            ("ivy@example.privatepart", "***@***"),
+            ("ivy@example.com@example.org", "***@***"),
+            ("root@localhost", "***@***"),
+            ("cut off at ivy.example@", "cut off at ***@***"),
+            ("\"odd name\"@example.com", "\"odd name\"***@***"),
             (
                 "\u{438}\u{432}\u{430}\u{43d}@\u{43f}\u{43e}\u{447}\u{442}\u{430}.\u{440}\u{444}",
-                "\u{438}***@***.***",
+                "***@***",
             ),
-            ("ivy@example.privatepart", "i***@***.***"),
-            ("Ends with ivy@example.com.", "Ends with i***@***.com."),
-            ("ivy@example.com@example.org", "i***@***.com***@***.org"),
+            (
+                "write to ivy.example@mail_server.example.com today",
+                "write to i***@***.com today",
+            ),
+            ("mail ivy.example@[192.0.2.10] now", "mail ***@*** now"),
+            ("mail ivy@[IPv6:2001:db8::1] now", "mail ***@*** now"),
+            (
+                "see https://example.com/stop?email=ivy.example%40example.com&x=1 now",
+                "see ***@*** now",
+            ),
+            ("ivy%2540example.com", "***@***"),
+            ("ivy@example\u{200b}.com", "***@***"),
+            ("jose\u{301}@exa\u{301}mple.com", "***@***"),
+            ("ivy\u{ff20}example.com", "***@***"),
+            ("ivy\u{fe6b}example.com", "***@***"),
+            ("ivy@example\u{3002}com", "***@***"),
+            ("(ivy.example&#64;example.com)", "(***@***)"),
+            (
+                "ivy&#x40;example.com, ivy&COMMAT;example.com",
+                "***@***, ***@***",
+            ),
+            (r"ivy\u0040example.com", "***@***"),
+            ("ivy.example@@example.com", "***@***"),
+            ("ivy@example&#64;example.com x", "***@*** x"),
         ] {
             assert_eq!(hide_emails(text), expected, "{text}");
         }
         for text in [
             "",
             "@",
-            "a@b",
-            "root@localhost",
             "5 @ 3.50",
-            "i***@***.com",
-            "x@.com",
+            "ask @ivy",
             "@@version",
+            "\"@type\": 1",
+            "100% sure",
+            "%4",
+            "&#6",
         ] {
             assert_eq!(hide_emails(text), text, "{text}");
         }

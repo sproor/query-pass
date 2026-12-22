@@ -245,38 +245,40 @@ fn explain_is_shown_only_in_the_traditional_format() {
 }
 
 #[test]
-fn an_error_never_quotes_a_masked_column() {
-    let text = |sql: &str, message: &str| {
-        let (analysis, _) = analysis(sql);
-        error_text(1411, message, &analysis, &Rules::default())
-    };
+fn an_error_shows_the_text_of_the_server_only_for_harmless_codes() {
     let message = format!("Incorrect string value: '{EMAIL}' for function uuid_to_bin");
-
-    for sql in [
-        "SELECT id FROM users WHERE UUID_TO_BIN(email) IS NULL",
-        "SELECT id FROM users ORDER BY UUID_TO_BIN(email)",
-        "SELECT 1 FROM users JOIN orders USING (email)",
-        "SELECT id FROM users WHERE UUID_TO_BIN(nothing) IS NULL",
-        "SELECT 1 FROM contacts",
-        "SELECT * FROM users",
-    ] {
-        let text = text(sql, &message);
-        assert!(!text.contains("ivy"), "{sql}\n{text}");
-        assert!(text.contains("1411"), "{sql}\n{text}");
+    let hidden = error_text(1411, &message);
+    assert!(
+        hidden.starts_with("MySQL error 1411: a value has the wrong form"),
+        "{hidden}"
+    );
+    for code in [1, 1267, 1292, 1411, 1525, 1690, 3037, 3141, 3143, 65535] {
+        let text = error_text(code, "the value sample-token-ivy is wrong");
+        assert!(!text.contains("sample-token-ivy"), "{text}");
+        assert!(text.contains(&code.to_string()), "{text}");
     }
-    assert!(text("SELECT total FROM orders", "the server's words").contains("the server's words"));
+    // The login is nothing for an agent either.
+    let denied = error_text(1142, "SELECT command denied to user 'app_user'@'localhost'");
+    assert!(!denied.contains("app_user"), "{denied}");
+
+    let unknown = "Unknown column 'nothing' in 'field list'";
+    assert_eq!(
+        error_text(1054, unknown),
+        format!("MySQL error 1054: {unknown}")
+    );
 }
 
 #[test]
 fn a_rare_form_next_to_a_masked_column_shows_only_literals() {
     let three = [silent("a"), silent("b"), silent("c")];
-    let sql = "SELECT 7, o.total, COUNT(*) FROM users u RIGHT JOIN orders o ON u.email = 'x'";
+    let sql = "SELECT 7, o.total, COUNT(*) FROM products p JOIN users u ON 1 RIGHT JOIN orders o ON u.email = 'x'";
     assert_eq!(answer(sql, &three, "42"), ["42", "[masked]", "42"]);
     // Without a masked column nothing changes.
-    let sql = "SELECT 7, o.total, COUNT(*) FROM users u RIGHT JOIN orders o ON u.id = 1";
+    let sql = "SELECT 7, o.total, COUNT(*) FROM products p JOIN users u ON 1 RIGHT JOIN orders o ON u.id = 1";
     assert_eq!(answer(sql, &three, "42"), ["42"; 3]);
     // The places are not certain.
-    let sql = "SELECT 7, o.* FROM users u RIGHT JOIN orders o ON u.email = 'x'";
+    let sql =
+        "SELECT 7, o.* FROM products p JOIN users u ON 1 RIGHT JOIN orders o ON u.email = 'x'";
     let four = [silent("a"), silent("b"), silent("c"), silent("d")];
     assert_eq!(answer(sql, &four, "42"), ["[masked]"; 4]);
 }
@@ -298,7 +300,6 @@ fn an_address_is_hidden_wherever_it_appears() {
         Masking::names(&[silent("'ivy@example.com'")]),
         ["'i***@***.com'"]
     );
-    let (analysis, _) = analysis("SELECT total FROM orders");
-    let text = error_text(1, "near 'ivy@example.com'", &analysis, &Rules::default());
-    assert_eq!(text, "MySQL error 1: near 'i***@***.com'");
+    let text = error_text(1064, "near 'ivy@example.com'");
+    assert_eq!(text, "MySQL error 1064: near 'i***@***.com'");
 }

@@ -17,9 +17,9 @@ use Environment::{Local, Prod};
 
 fn choose_as(caller: Caller, sql: &str, database: Option<&str>, profiles: &[Profile]) -> Decision {
     let (needs, is_change) = match classify(sql) {
-        StatementKind::Read { needs }
+        StatementKind::Read { needs, .. }
         | StatementKind::UnprovenRead { needs, .. }
-        | StatementKind::Inspection { needs } => (needs, false),
+        | StatementKind::Inspection { needs, .. } => (needs, false),
         StatementKind::Change(change) => (change.needs.unwrap(), true),
         other => panic!("{other:?}"),
     };
@@ -426,4 +426,67 @@ fn the_same_question_is_not_asked_twice() {
 
     assert_eq!(answer("App_db"), chosen("upper", Some("App_db")));
     assert_eq!(answer("app_db"), chosen("lower", Some("app_db")));
+}
+
+#[test]
+fn new_names_ask_for_rights_on_their_database() {
+    let with_rights = |rights: &[Right]| {
+        let mut own = database(
+            "app_db",
+            vec![writable(table("a", "id")), writable(table("b", "id"))],
+        );
+        own.rights = rights.iter().copied().collect();
+        profile("main", Prod, catalog(vec![own]))
+    };
+    let all = with_rights(&[
+        Right::Create,
+        Right::CreateView,
+        Right::Drop,
+        Right::Insert,
+        Right::Alter,
+    ]);
+    let fewer = with_rights(&[Right::Create, Right::CreateView]);
+
+    for sql in [
+        "CREATE OR REPLACE VIEW app_db.v9 AS SELECT id FROM app_db.b",
+        "RENAME TABLE app_db.a TO app_db.tmp, app_db.b TO app_db.a, app_db.tmp TO app_db.b",
+        "CREATE TABLE app_db.copy_of_a AS SELECT * FROM app_db.a",
+    ] {
+        let decision = choose(sql, std::slice::from_ref(&all));
+        assert_eq!(decision, chosen("main", None), "{sql}");
+        let decision = choose(sql, std::slice::from_ref(&fewer));
+        assert!(
+            matches!(decision, Decision::NotCovered(_)),
+            "{sql}\n{decision:?}"
+        );
+    }
+    let asked = choose(
+        "RENAME TABLE a TO tmp, b TO a, tmp TO b",
+        std::slice::from_ref(&all),
+    );
+    assert_eq!(asked, Decision::ChooseDatabase(vec!["app_db".to_owned()]));
+}
+
+#[test]
+fn the_plan_of_a_view_needs_its_definition() {
+    let seen = |definition| {
+        let view = common::view("v", "id", definition);
+        catalog(vec![database("app_db", vec![view])])
+    };
+    let profiles = [
+        profile("first", Prod, seen(None)),
+        profile("second", Prod, seen(Some("select 1 AS `id`"))),
+    ];
+
+    assert_eq!(
+        choose("SELECT * FROM v", &profiles),
+        chosen("first", Some("app_db"))
+    );
+    for sql in ["EXPLAIN SELECT * FROM v", "SHOW CREATE VIEW v"] {
+        assert_eq!(
+            choose(sql, &profiles),
+            chosen("second", Some("app_db")),
+            "{sql}"
+        );
+    }
 }

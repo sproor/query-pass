@@ -564,25 +564,49 @@ async fn the_app_asks_for_the_database_and_uses_the_answer() {
 }
 
 #[tokio::test]
-async fn a_statement_that_needs_a_database_but_names_no_table_asks_for_it() {
-    let world = World::usual();
+async fn a_statement_about_a_database_gets_one() {
+    let one = |name: &str| server(false, vec![database(name, vec![users(ALL)])]);
+    let world = World::default()
+        .with("first", Environment::Prod, Some(one("app_db")))
+        .with("second", Environment::Prod, Some(one("other_db")));
     let queries = world.queries();
-    world.executor.answers(Err(ExecuteError::Server {
-        code: 1046,
-        message: "No database selected".to_owned(),
-    }));
 
-    let prepared = queries.prepare(request("SHOW TABLES")).await.unwrap();
+    for (asked, databases) in [
+        (request("SHOW TABLES"), vec!["app_db", "other_db"]),
+        (picked("SHOW TABLES", "second"), vec!["other_db"]),
+    ] {
+        let prepared = queries.prepare(asked).await.unwrap();
+        let databases = databases.into_iter().map(str::to_owned).collect();
+        let choose = NoTarget::ChooseDatabase(databases);
+        assert_eq!(prepared, Prepared::NoTarget(choose));
+    }
+    assert_eq!(world.executor.received(), []);
 
-    let choose = NoTarget::ChooseDatabase(vec!["app_db".to_owned()]);
-    assert_eq!(prepared, Prepared::NoTarget(choose));
-    assert_eq!(world.history(), []);
-    assert!(!queries.is_busy());
     let answered = Request {
-        database: Some("app_db".to_owned()),
+        database: Some("other_db".to_owned()),
         ..request("SHOW TABLES")
     };
-    finished(queries.prepare(answered).await.unwrap());
+    for asked in [answered, request("SHOW TABLES FROM other_db")] {
+        let target = finished(queries.prepare(asked).await.unwrap()).target;
+        assert_eq!(target.connection.id().0, "second");
+    }
+}
+
+#[tokio::test]
+async fn a_routine_is_confirmed_as_a_whole_with_a_warning() {
+    let world = World::usual();
+    let queries = world.queries();
+    let sql = "CREATE PROCEDURE clean() BEGIN START TRANSACTION; DELETE FROM users; COMMIT; END";
+
+    // The cursor stands inside of the body.
+    let asked = Request {
+        cursor: 60,
+        ..picked(sql, "main")
+    };
+    let shown = confirmation(queries.prepare(asked).await.unwrap());
+
+    assert_eq!(shown.sql, sql);
+    assert_eq!(shown.warnings, [Warning::Routine]);
 }
 
 #[tokio::test]

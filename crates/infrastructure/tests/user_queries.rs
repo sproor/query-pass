@@ -17,7 +17,6 @@ use query_pass_domain::{
     },
     profile::{Connection, ConnectionSettings, Environment, ProfileId, Secret, Tls},
     result::Value,
-    statement::StatementError,
 };
 use query_pass_infrastructure::{
     mysql::{MySql, UserQueries},
@@ -315,25 +314,91 @@ async fn a_change_tells_how_many_rows_it_touched() {
     assert_nothing_is_left(&server).await;
 }
 
+/// Texts that once looked like one statement to the app. Whatever it thinks of them, the server
+/// must read each of them as one statement before anything runs.
 #[tokio::test(flavor = "multi_thread")]
-async fn several_statements_are_refused_right_before_sending() {
+async fn a_second_statement_never_runs_however_it_is_hidden() {
     let server = Server::start().unwrap();
+    server
+        .run_as_root(
+            "CREATE TABLE app_db.begin (id INT PRIMARY KEY, x INT, `case` INT);
+             GRANT ALL ON app_db.* TO app_user@'%';
+             GRANT CREATE ROUTINE, ALTER ROUTINE, TRIGGER, EVENT ON *.* TO app_user@'%';
+             SET GLOBAL log_bin_trust_function_creators = 1",
+        )
+        .unwrap();
     let queries = queries();
 
     for sql in [
         "UPDATE users SET name = 'x' WHERE id = 1; DELETE FROM orders",
         "UPDATE users SET name = 'x' WHERE id = 1 /*!; DELETE FROM orders */",
+        "SELECT @;DELETE FROM orders",
+        "UPDATE users SET name = @;DELETE FROM orders",
+        "SELECT 1 FROM (SELECT 1 AS `\u{a0}`) t WHERE 1 --\u{a0}; DELETE FROM orders",
+        "SELECT 1 --\u{1} '\n; DELETE FROM orders; --\u{1} '",
+        "SELECT 1 /*!, '*/ + ' */ ; DELETE FROM orders; -- '",
+        "CREATE VIEW event AS TABLE begin WITH CHECK OPTION; DELETE FROM orders;",
+        // These cannot be prepared, so they could go out as text.
+        "CREATE PROCEDURE p1() ANALYZE TABLE begin UPDATE HISTOGRAM ON x; DELETE FROM orders",
+        "CREATE PROCEDURE p2() BEGIN SELECT begin.case FROM begin; END; DELETE FROM orders",
+        "CREATE PROCEDURE p3() BEGIN SELECT 1; END; DELETE FROM orders",
+        "CREATE TRIGGER t3 BEFORE INSERT ON users FOR EACH ROW SET NEW.id = 1; DELETE FROM orders",
+        "ALTER VIEW user_contacts AS SELECT 1 AS a; DELETE FROM orders",
+        "DROP PROCEDURE IF EXISTS p; DELETE FROM orders",
     ] {
         for run_as in [RunAs::Read, RunAs::UnprovenRead, RunAs::Change] {
             let refused = queries.run_once(&server, sql, run_as).await;
-            let several = ExecuteError::Refused(StatementError::SeveralStatements);
-            assert_eq!(refused, Err(several), "{sql}");
+            assert!(
+                matches!(refused, Err(ExecuteError::Server { code: 1064, .. })),
+                "{sql}\n{refused:?}"
+            );
         }
     }
 
     let left = "SELECT COUNT(*) FROM app_db.orders UNION ALL \
-                SELECT COUNT(*) FROM app_db.users WHERE name = 'x'";
-    assert_eq!(server.run_as_root(left).unwrap(), "2\n0\n");
+                SELECT COUNT(*) FROM app_db.users WHERE name IN ('x', '') UNION ALL \
+                SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'app_db'";
+    assert_eq!(server.run_as_root(left).unwrap(), "2\n0\n0\n");
+    assert_nothing_is_left(&server).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_that_cannot_be_prepared_goes_out_as_text() {
+    let server = Server::start().unwrap();
+    server
+        .run_as_root(
+            "GRANT ALL ON app_db.* TO app_user@'%';
+             GRANT CREATE ROUTINE, ALTER ROUTINE ON *.* TO app_user@'%';
+             SET GLOBAL log_bin_trust_function_creators = 1",
+        )
+        .unwrap();
+    let queries = queries();
+
+    for sql in [
+        "CREATE PROCEDURE p() BEGIN START TRANSACTION; DELETE FROM orders; COMMIT; END",
+        "CREATE TRIGGER tr BEFORE INSERT ON users FOR EACH ROW \
+         IF NEW.name IS NULL THEN SET NEW.name = 'x'; END IF;",
+        "CREATE VIEW v AS SELECT 1 AS a",
+        "ALTER VIEW v AS SELECT 2 AS a;",
+        "CALL p()",
+        "DROP PROCEDURE p",
+    ] {
+        let done = queries.run_once(&server, sql, RunAs::Change).await;
+        assert!(done.is_ok(), "{sql}\n{done:?}");
+    }
+    let left = "SELECT COUNT(*) FROM app_db.orders";
+    assert_eq!(server.run_as_root(left).unwrap(), "0\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_value_is_named_and_nothing_runs() {
+    let server = Server::start().unwrap();
+    let sql = "DELETE FROM orders WHERE id > ?";
+
+    for run_as in [RunAs::Read, RunAs::Change] {
+        let refused = queries().run_once(&server, sql, run_as).await;
+        assert_eq!(refused, Err(ExecuteError::Placeholder));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -378,7 +443,7 @@ async fn a_procedure_runs_to_its_end_and_shows_its_first_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn inspections_run_without_the_text_protocol() {
+async fn inspections_can_be_prepared() {
     let server = Server::start().unwrap();
     let queries = queries();
 

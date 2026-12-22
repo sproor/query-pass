@@ -566,3 +566,22 @@ fn a_refused_mod_says_what_to_write() {
     );
     accept("SELECT MOD(id, 2), id % 2 FROM products");
 }
+
+#[test]
+fn the_hidden_name_of_a_key_is_refused() {
+    for sql in [
+        "SELECT _rowid FROM cards",
+        "SELECT _ROWID FROM cards",
+        "SELECT c.`_rowId` FROM cards c",
+        "SELECT 1 AS _rowid FROM cards ORDER BY UUID_TO_BIN(_rowid)",
+        "SELECT a.label, (SELECT _rowid FROM cards c WHERE c.label = a.label) AS n FROM (SELECT label, 1 AS _rowid FROM cards) a",
+        "WITH q AS (SELECT 1 AS _rowid) SELECT (SELECT _rowid FROM cards) FROM q",
+    ] {
+        let refused = ReadStatement::parse(sql).map(|_| ());
+        assert!(
+            matches!(refused, Err(StatementError::RowId)),
+            "{sql}\n{refused:?}"
+        );
+    }
+    assert!(ReadStatement::parse("SELECT row_id, '_rowid' FROM cards").is_ok());
+}

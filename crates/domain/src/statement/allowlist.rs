@@ -32,6 +32,9 @@ const MAX_PADDING: u32 = 1000;
 #[derive(Debug, Default)]
 pub(super) struct Findings {
     pub(super) tables: Vec<TableRef>,
+    /// Names without a database that equal a name from `WITH`. MySQL looks for a name in a
+    /// definition anew in every place that uses it, and can then find a view of that name.
+    pub(super) with_names: Vec<TableRef>,
     pub(super) problems: Vec<StatementError>,
 }
 
@@ -214,6 +217,13 @@ impl Walker {
             }) => {
                 self.unsupported("VALUES as a query");
                 self.exprs(rows.iter().flat_map(|row| &row.content));
+            }
+            SetExpr::Table(table) => {
+                self.refuse(StatementError::NotARead);
+                if let Some(name) = &table.table_name {
+                    let parts = table.schema_name.iter().chain([name]);
+                    self.table_name(&ObjectName::from(parts.cloned().collect::<Vec<_>>()));
+                }
             }
             _ => self.refuse(StatementError::NotARead),
         }
@@ -444,6 +454,9 @@ impl Walker {
     }
 
     pub(super) fn table_name(&mut self, name: &ObjectName) {
+        if is_dual(name) {
+            return;
+        }
         let Some(table) = table_ref(name) else {
             self.unsupported("this form of a table name");
             return;
@@ -454,6 +467,9 @@ impl Walker {
             }
         } else {
             if self.with_names.contains(&table.name) {
+                if !self.findings.with_names.contains(&table) {
+                    self.findings.with_names.push(table);
+                }
                 return;
             }
             // Whether MySQL takes this for the WITH name depends on a setting of the server.
@@ -952,6 +968,16 @@ fn is_reserved(function: &str) -> bool {
     ]
     .iter()
     .any(|name| function.eq_ignore_ascii_case(name))
+}
+
+/// `DUAL` without quotes is a word of the language and means no table.
+pub(crate) fn is_dual(name: &ObjectName) -> bool {
+    match name.0.as_slice() {
+        [ObjectNamePart::Identifier(name)] => {
+            name.quote_style.is_none() && name.value.eq_ignore_ascii_case("DUAL")
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn table_ref(name: &ObjectName) -> Option<TableRef> {

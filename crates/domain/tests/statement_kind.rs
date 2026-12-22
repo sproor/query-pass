@@ -3,13 +3,15 @@
 mod common;
 
 use common::{catalog, database, table, view};
-use query_pass_domain::statement::{Need, StatementError, StatementKind, Warning, classify};
+use query_pass_domain::statement::{
+    Need, ShownDatabase, StatementError, StatementKind, Warning, classify,
+};
 
 fn needs(sql: &str) -> Vec<String> {
     let needs = match classify(sql) {
-        StatementKind::Read { needs }
+        StatementKind::Read { needs, .. }
         | StatementKind::UnprovenRead { needs, .. }
-        | StatementKind::Inspection { needs } => needs,
+        | StatementKind::Inspection { needs, .. } => needs,
         StatementKind::Change(change) => change.needs.unwrap_or_else(|| panic!("unknown: {sql}")),
         other => panic!("{other:?}: {sql}"),
     };
@@ -247,7 +249,7 @@ fn knows_the_rights_a_change_needs() {
     assert_eq!(needs("CREATE TABLE a (x INT)"), ["Create a"]);
     assert_eq!(
         needs("CREATE TABLE a AS SELECT * FROM b"),
-        ["Create a", "Select b"]
+        ["Create a", "Insert a", "Select b"]
     );
     assert_eq!(
         needs("CREATE VIEW a AS SELECT * FROM b"),
@@ -255,7 +257,7 @@ fn knows_the_rights_a_change_needs() {
     );
     assert_eq!(
         needs("RENAME TABLE a TO b"),
-        ["Alter a", "Drop a", "Create b"]
+        ["Alter a", "Drop a", "Create b", "Insert b"]
     );
     assert_eq!(needs("DESCRIBE app_db.users"), ["Select app_db.users"]);
     let mut with = needs("WITH n AS (SELECT * FROM b) DELETE FROM a WHERE x IN (SELECT x FROM n)");
@@ -378,7 +380,6 @@ fn show_knows_its_table() {
         "SHOW FULL COLUMNS FROM users IN app_db",
         "SHOW INDEX FROM app_db.users",
         "SHOW KEYS IN users FROM app_db",
-        "SHOW CREATE VIEW app_db.users",
     ] {
         assert_eq!(needs(sql), ["Select app_db.users"], "{sql}");
     }
@@ -418,7 +419,7 @@ fn changes_name_everything_they_read() {
         ),
         (
             "ALTER TABLE a RENAME TO b",
-            vec!["Alter a", "Create b", "Drop a"],
+            vec!["Alter a", "Create b", "Drop a", "Insert b"],
         ),
         ("UPDATE a SET x = x + 1", vec!["Select a", "Update a"]),
     ] {
@@ -439,7 +440,7 @@ fn names_from_with_are_never_tables() {
         ),
         (
             "CREATE TABLE t AS WITH n AS (SELECT 1) SELECT * FROM n",
-            "Create t",
+            "Create t, Insert t",
         ),
         (
             "CREATE VIEW t AS WITH n AS (SELECT 1) SELECT * FROM n",
@@ -516,7 +517,6 @@ fn a_view_that_calls_a_function_makes_a_read_unproven() {
         "SELECT * FROM around",
         "SELECT 1 FROM products WHERE id IN (SELECT t FROM app_db.price_list)",
         "EXPLAIN SELECT * FROM price_list",
-        "EXPLAIN UPDATE products SET id = 1 WHERE id = (SELECT t FROM price_list LIMIT 1)",
     ] {
         let StatementKind::UnprovenRead { reason, .. } = kind(sql) else {
             panic!("runs without a question: {sql}");
@@ -531,5 +531,279 @@ fn a_view_that_calls_a_function_makes_a_read_unproven() {
         "SELECT * FROM nothing",
     ] {
         assert!(matches!(kind(sql), StatementKind::Read { .. }), "{sql}");
+    }
+}
+
+#[test]
+fn a_routine_with_several_statements_says_so() {
+    let sql = "CREATE PROCEDURE p() BEGIN START TRANSACTION; DELETE FROM a; COMMIT; END";
+    assert_eq!(warnings(sql), [Warning::Routine]);
+    let StatementKind::Change(change) = classify(sql) else {
+        panic!("not a change")
+    };
+    assert_eq!(change.needs, None);
+    assert_eq!(warnings("CREATE PROCEDURE p() DELETE FROM a"), []);
+}
+
+#[test]
+fn only_a_simple_filter_in_show_runs_at_once() {
+    for sql in [
+        "SHOW TABLES WHERE 1 IN (TABLE vw)",
+        "SHOW TABLES WHERE 1 = (TABLE vw)",
+        "SHOW TABLE STATUS WHERE (TABLE vw)",
+        "SHOW KEYS FROM a WHERE (TABLE vw)",
+        "SHOW TABLES WHERE 1 IN (WITH q AS (SELECT 1) TABLE q)",
+        "SHOW TABLES WHERE (VALUES ROW(1))",
+        "SHOW TABLE STATUS WHERE Name = CONCAT('a')",
+        "SHOW TABLE STATUS WHERE Name = 'a' OR (TABLE vw)",
+    ] {
+        assert_eq!(reason(sql), StatementError::ShowFilter, "{sql}");
+    }
+    for sql in [
+        "SHOW TABLE STATUS WHERE Name = 'a'",
+        "SHOW TABLE STATUS WHERE `Rows` > 10 AND Engine <> 'InnoDB';",
+        "SHOW VARIABLES WHERE Variable_name LIKE 'a%' OR Variable_name NOT LIKE 'b%'",
+        "SHOW TABLES LIKE 'a%'",
+    ] {
+        let kind = classify(sql);
+        assert!(
+            matches!(kind, StatementKind::Inspection { .. }),
+            "{sql}\n{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_plan_of_a_simple_change_runs_at_once() {
+    for sql in [
+        "EXPLAIN DELETE FROM a WHERE x IN (TABLE ve)",
+        "EXPLAIN INSERT INTO a (x) TABLE ve",
+        "EXPLAIN UPDATE a JOIN (TABLE ve) q SET a.x = q.t",
+        "EXPLAIN UPDATE a SET x = 1 WHERE x IN (TABLE ve)",
+        "EXPLAIN UPDATE a SET x = (SELECT t FROM v) WHERE id = 1",
+        "EXPLAIN DELETE FROM a WHERE x = touch()",
+        "EXPLAIN INSERT INTO a SELECT * FROM b",
+    ] {
+        let kind = classify(sql);
+        assert!(
+            matches!(kind, StatementKind::UnprovenRead { .. }),
+            "{sql}\n{kind:?}"
+        );
+    }
+    for sql in [
+        "EXPLAIN UPDATE users SET id = 1",
+        "EXPLAIN DELETE FROM a WHERE id = 1 AND s LIKE 'x%'",
+        "EXPLAIN UPDATE a JOIN b ON a.id = b.id SET a.x = b.x + 1 WHERE b.x > 3",
+        "EXPLAIN INSERT INTO a (x) VALUES (1), (-2)",
+    ] {
+        let kind = classify(sql);
+        assert!(
+            matches!(kind, StatementKind::Inspection { .. }),
+            "{sql}\n{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_view_with_a_visible_but_unreadable_definition_is_unproven() {
+    let odd =
+        "select `app_db`.`touch`() AS `t`,('2026-01-01' + interval '1:30' minute_second) AS `u`";
+    let catalog = catalog(vec![database(
+        "app_db",
+        vec![view("vu", "t u", Some(odd)), view("closed", "t", None)],
+    )]);
+    let kind = |sql: &str| classify(sql).in_catalog(&catalog, Some("app_db"));
+
+    assert!(matches!(
+        kind("SELECT * FROM vu"),
+        StatementKind::UnprovenRead { .. }
+    ));
+    assert!(matches!(
+        kind("SELECT * FROM closed"),
+        StatementKind::Read { .. }
+    ));
+}
+
+#[test]
+fn a_view_behind_the_name_of_a_with_is_looked_at_too() {
+    let calls = "select `app_db`.`lock_it`() AS `l`";
+    let catalog = catalog(vec![database(
+        "app_db",
+        vec![table("products", "id"), view("v_lock", "l", Some(calls))],
+    )]);
+    let sql = "WITH v_lock AS (SELECT * FROM products) SELECT * FROM \
+               (WITH products AS (SELECT * FROM v_lock) SELECT * FROM v_lock) z";
+    let kind = |sql: &str| classify(sql).in_catalog(&catalog, Some("app_db"));
+
+    assert_eq!(needs(sql), ["Select products"]);
+    assert!(matches!(kind(sql), StatementKind::UnprovenRead { .. }));
+    // Names from WITH that are nothing else, or a plain table, are no reason to ask.
+    for sql in [
+        "WITH q AS (SELECT 1 AS id) SELECT * FROM q",
+        "WITH products AS (SELECT 1 AS id) SELECT * FROM products",
+    ] {
+        assert!(matches!(kind(sql), StatementKind::Read { .. }), "{sql}");
+    }
+}
+
+#[test]
+fn modifiers_are_found_behind_with_and_explain() {
+    for (sql, expected) in [
+        (
+            "UPDATE quick q SET q.n = 1 WHERE q.id = 1",
+            "Update quick, Select quick",
+        ),
+        (
+            "UPDATE quick AS k SET k.n = 1 WHERE k.id = 1",
+            "Update quick, Select quick",
+        ),
+        (
+            "UPDATE quick SET n = 1 WHERE id = 1",
+            "Update quick, Select quick",
+        ),
+        (
+            "WITH n AS (SELECT 1 id) UPDATE IGNORE a SET s = 'x' WHERE id IN (SELECT id FROM n)",
+            "Update a, Select a",
+        ),
+        (
+            "WITH n AS (SELECT 1 id) DELETE LOW_PRIORITY FROM a",
+            "Delete a",
+        ),
+        ("EXPLAIN UPDATE IGNORE a SET s = 'x'", "Update a"),
+        ("EXPLAIN FORMAT=TREE DELETE QUICK FROM a", "Delete a"),
+    ] {
+        assert_eq!(needs(sql).join(", "), expected, "{sql}");
+    }
+}
+
+#[test]
+fn an_unreadable_change_of_every_row_warns() {
+    let warnings = |sql: &str| match classify(sql) {
+        StatementKind::Unreadable { warnings, .. } => warnings,
+        other => panic!("{sql}\n{other:?}"),
+    };
+
+    for sql in [
+        "UPDATE a SET x = id MOD 2",
+        "UPDATE a SET d = d + INTERVAL '1:30' HOUR_MINUTE",
+        "DELETE a.* FROM a JOIN b ON a.id = b.id",
+        "WITH q AS (SELECT 1 FROM b WHERE id = 1) UPDATE a SET x = id MOD 2",
+        "UPDATE a SET x = (SELECT 1 FROM b WHERE id = 1) MOD 2",
+    ] {
+        assert_eq!(warnings(sql), [Warning::NoWhere], "{sql}");
+    }
+    for sql in [
+        "UPDATE a SET x = id MOD 2 WHERE id = 1",
+        "EXPLAIN UPDATE a SET x = id MOD 2",
+        "SELECT id MOD 2 FROM a FOR UPDATE",
+        "INSERT INTO a VALUES (1 MOD 2) ON DUPLICATE KEY UPDATE x = 1",
+    ] {
+        assert_eq!(warnings(sql), [], "{sql}");
+    }
+}
+
+#[test]
+fn changes_name_every_right_the_server_asks_for() {
+    let sorted = |sql: &str| {
+        let mut needs = needs(sql);
+        needs.sort();
+        needs.join(", ")
+    };
+    for (sql, expected) in [
+        (
+            "INSERT INTO a (id, x) VALUES (1, 1) ON DUPLICATE KEY UPDATE x = VALUES(x)",
+            "Insert a, Select a, Update a",
+        ),
+        ("SELECT id FROM a FOR UPDATE", "Select a, Update a"),
+        ("SELECT id FROM a FOR SHARE", "Select a"),
+        ("DELETE FROM a ORDER BY id LIMIT 1", "Delete a, Select a"),
+        (
+            "UPDATE a SET x = 1 ORDER BY id LIMIT 1",
+            "Select a, Update a",
+        ),
+        (
+            "UPDATE a JOIN (SELECT id FROM b WHERE x = 1) d ON d.id = a.id SET a.x = 0",
+            "Select a, Select b, Update a",
+        ),
+        ("DELETE a FROM a", "Delete a, Select a"),
+        ("REPLACE INTO a TABLE b", "Delete a, Insert a, Select b"),
+        ("CREATE TABLE z (LIKE b)", "Create z, Select b"),
+        (
+            "CREATE TABLE z AS SELECT * FROM b",
+            "Create z, Insert z, Select b",
+        ),
+        ("RENAME TABLE a TO z", "Alter a, Create z, Drop a, Insert z"),
+        (
+            "ALTER TABLE a RENAME TO z",
+            "Alter a, Create z, Drop a, Insert z",
+        ),
+        (
+            "CREATE TABLE z (id INT, FOREIGN KEY (id) REFERENCES b (id))",
+            "Create z, References b",
+        ),
+        ("CREATE TABLE z (id INT REFERENCES b (id))", "Create z"),
+        (
+            "ALTER TABLE a ADD CONSTRAINT c FOREIGN KEY (x) REFERENCES b (id)",
+            "Alter a, References b",
+        ),
+        ("EXPLAIN SELECT * FROM v", "Select v, ShowView v"),
+        ("SHOW CREATE VIEW v", "Select v, ShowView v"),
+        // Also on a name that the statement itself makes.
+        (
+            "RENAME TABLE a TO tmp, b TO a, tmp TO b",
+            "Alter a, Alter b, Alter tmp, Create a, Create b, Create tmp, Drop a, Drop b, Drop tmp, Insert a, Insert b, Insert tmp",
+        ),
+    ] {
+        assert_eq!(sorted(sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn dual_is_no_table() {
+    assert_eq!(needs("SELECT 1 FROM DUAL"), Vec::<String>::new());
+    assert_eq!(needs("SELECT 1 FROM dual WHERE 1"), Vec::<String>::new());
+    assert_eq!(needs("SELECT 1 FROM `dual`"), ["Select dual"]);
+    assert_eq!(needs("SELECT 1 FROM app_db.dual"), ["Select app_db.dual"]);
+    let insert = "INSERT INTO products (name) SELECT 'x' FROM DUAL \
+                  WHERE NOT EXISTS (SELECT 1 FROM products WHERE name = 'x')";
+    assert_eq!(needs(insert), ["Insert products", "Select products"]);
+}
+
+#[test]
+fn show_knows_its_database() {
+    let shown = |sql: &str| match classify(sql) {
+        StatementKind::Inspection { database, .. } => database,
+        other => panic!("{sql}\n{other:?}"),
+    };
+    for sql in [
+        "SHOW TABLES",
+        "SHOW FULL TABLES LIKE 'a%'",
+        "SHOW TABLE STATUS",
+        "SHOW TRIGGERS",
+        "SHOW EVENTS WHERE Name = 'a'",
+        "SHOW OPEN TABLES",
+    ] {
+        let expected = if sql.contains("OPEN") {
+            ShownDatabase::NotNeeded
+        } else {
+            ShownDatabase::Missing
+        };
+        assert_eq!(shown(sql), expected, "{sql}");
+    }
+    for sql in [
+        "SHOW TABLES FROM other_db",
+        "SHOW FULL TABLES IN `other_db` LIKE 'a%'",
+        "SHOW EVENTS FROM other_db",
+        "SHOW TABLE STATUS IN other_db",
+    ] {
+        let named = ShownDatabase::Named("other_db".to_owned());
+        assert_eq!(shown(sql), named, "{sql}");
+    }
+    for sql in [
+        "SHOW DATABASES",
+        "SHOW CREATE TABLE users",
+        "DESCRIBE users",
+    ] {
+        assert_eq!(shown(sql), ShownDatabase::NotNeeded, "{sql}");
     }
 }

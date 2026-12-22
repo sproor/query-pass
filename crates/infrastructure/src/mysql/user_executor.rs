@@ -6,7 +6,7 @@ use std::{
 };
 
 use mysql_async::{
-    Error, LocalInfileError, QueryResult,
+    Error, LocalInfileError, QueryResult, Statement,
     prelude::{Protocol, Queryable},
 };
 use query_pass_domain::{
@@ -15,7 +15,7 @@ use query_pass_domain::{
         UserStatement,
     },
     result::{Row, Value},
-    statement::single_statement,
+    statement::may_be_sent_as_text,
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -33,6 +33,8 @@ const STOP_LIMIT: Duration = Duration::from_secs(10);
 /// Longer than [`OPEN_LIMIT`]: by default the server leaves after a minute without a reader.
 const WRITE_LIMIT_SECONDS: u32 = 400;
 const INTERRUPTED: u16 = 1317;
+/// `This command is not supported in the prepared statement protocol yet`.
+const NOT_PREPARABLE: u16 = 1295;
 
 /// Runs the user's statements, each in a task and with a connection of its own.
 #[derive(Debug, Clone)]
@@ -83,9 +85,6 @@ fn lock(runs: &Mutex<Runs>) -> MutexGuard<'_, Runs> {
 
 impl<T: Tunnels + Clone + Send + Sync + 'static> UserExecutor for UserQueries<T> {
     async fn run(&self, run: &RunId, statement: UserStatement) -> Result<Answer, ExecuteError> {
-        // The last look before the text goes out. The server would run everything in it.
-        let sql = single_statement(&statement.sql)?.to_owned();
-
         let (stop, stopped) = watch::channel(false);
         let (more, more_requests) = mpsc::channel(1);
         {
@@ -98,7 +97,6 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> UserExecutor for UserQueries<T>
         let (answer, answered) = oneshot::channel();
         let task = Task {
             mysql: self.mysql.clone(),
-            sql,
             statement,
             stopped,
             more_requests,
@@ -158,7 +156,6 @@ impl Drop for Place {
 
 struct Task<T> {
     mysql: MySql<T>,
-    sql: String,
     statement: UserStatement,
     stopped: watch::Receiver<bool>,
     more_requests: mpsc::Receiver<MoreRequest>,
@@ -183,9 +180,17 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
             thread: session.conn.id(),
         };
 
-        let is_clean = match self.statement.run_as {
-            RunAs::Change => self.change(&mut session, &target, answer).await,
-            RunAs::Read | RunAs::UnprovenRead => self.read(&mut session, &target, answer).await,
+        let prepared = self.prepare(&mut session).await;
+        let is_clean = match (prepared, self.statement.run_as) {
+            (Err(error), _) => {
+                let is_clean = !matches!(error, ExecuteError::Stopped | ExecuteError::Connect(_));
+                self.answer(answer, Err(error));
+                is_clean
+            }
+            (Ok(Some(prepared)), RunAs::Read | RunAs::UnprovenRead) => {
+                self.read(&mut session, &target, &prepared, answer).await
+            }
+            (Ok(prepared), _) => self.change(&mut session, &target, prepared, answer).await,
         };
         if is_clean {
             session.close().await;
@@ -227,17 +232,53 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
         Ok(session)
     }
 
+    /// Lets the server read the statement without running it. It refuses a text with a second
+    /// statement here, whatever the app makes of the text.
+    ///
+    /// `None` if the statement must be sent as text, where the server would run several. It says
+    /// so only when it has read the whole text as one statement.
+    async fn prepare(&self, session: &mut Session) -> Result<Option<Statement>, ExecuteError> {
+        let sql = self.statement.sql.as_str();
+        let prepared = tokio::select! {
+            prepared = session.conn.prep(sql) => prepared,
+            () = stopped(self.stopped.clone()) => return Err(ExecuteError::Stopped),
+        };
+        match prepared {
+            Ok(statement) if statement.num_params() > 0 => Err(ExecuteError::Placeholder),
+            Ok(statement) => Ok(Some(statement)),
+            Err(Error::Server(error)) if error.code == NOT_PREPARABLE => {
+                may_be_sent_as_text(sql)?;
+                Ok(None)
+            }
+            Err(Error::Server(error)) => Err(ExecuteError::Server {
+                code: error.code,
+                message: error.message,
+            }),
+            Err(_) => Err(ConnectError::Lost("before the statement ran".to_owned()).into()),
+        }
+    }
+
     /// Runs the statement to its end before it answers: a procedure that waits for the reader of
     /// its rows would leave its work half done.
     async fn change(
         &self,
         session: &mut Session,
         target: &Target,
+        prepared: Option<Statement>,
         answer: oneshot::Sender<Result<Answer, ExecuteError>>,
     ) -> bool {
         let working = async {
-            let mut result = session.conn.query_iter(self.sql.as_str()).await?;
-            read_to_the_end(&mut result).await
+            match &prepared {
+                Some(prepared) => {
+                    let mut result = session.conn.exec_iter(prepared, ()).await?;
+                    read_to_the_end(&mut result).await
+                }
+                None => {
+                    let sql = self.statement.sql.as_str();
+                    let mut result = session.conn.query_iter(sql).await?;
+                    read_to_the_end(&mut result).await
+                }
+            }
         };
         let ended = self.unless_stopped(target, working).await;
         let is_clean = !matches!(ended, Err(ExecuteError::Unknown));
@@ -250,10 +291,11 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
         &mut self,
         session: &mut Session,
         target: &Target,
+        prepared: &Statement,
         answer: oneshot::Sender<Result<Answer, ExecuteError>>,
     ) -> bool {
         let starting = async {
-            let mut result = session.conn.exec_iter(self.sql.as_str(), ()).await?;
+            let mut result = session.conn.exec_iter(prepared, ()).await?;
             let columns: Vec<_> = result.columns_ref().iter().map(values::column).collect();
             let mut rows = Rows::default();
             let page = rows.page(&mut result).await?;
@@ -317,6 +359,9 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> Task<T> {
         target: &Target,
         work: impl Future<Output = Result<R, Error>>,
     ) -> Result<R, ExecuteError> {
+        if *self.stopped.borrow() {
+            return Err(ExecuteError::Stopped);
+        }
         let mut work = pin!(work);
         let ended = tokio::select! {
             ended = &mut work => return ended.map_err(|error| self.explain(&error)),

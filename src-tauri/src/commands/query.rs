@@ -305,6 +305,8 @@ fn need(need: &Need) -> String {
         Right::Alter => "ALTER",
         Right::Index => "INDEX",
         Right::CreateView => "CREATE VIEW",
+        Right::References => "REFERENCES",
+        Right::ShowView => "SHOW VIEW",
     };
     format!("{right} on {}", need.table)
 }
@@ -342,6 +344,7 @@ impl From<Confirmation> for ConfirmationView {
             Warning::Drop => "drop",
             Warning::Truncate => "truncate",
             Warning::HiddenCode => "hiddenCode",
+            Warning::Routine => "routine",
         });
         Self {
             id: confirmation.id.0,

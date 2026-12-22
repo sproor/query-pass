@@ -1,5 +1,5 @@
 use crate::{
-    schema::Catalog,
+    schema::{Catalog, View},
     statement::{Need, Right},
 };
 
@@ -22,17 +22,22 @@ pub fn coverage(catalog: &Catalog, need: &Need, database: Option<&str>) -> Cover
     }
 
     match need.right {
-        Right::Create | Right::CreateView => {
-            let database = catalog.database(database);
-            full_or_none(database.is_some_and(|database| database.rights.contains(&need.right)))
+        Right::Create | Right::CreateView => in_database(catalog, need, database),
+        Right::Delete | Right::Drop | Right::Alter | Right::Index | Right::References => {
+            match catalog.table(database, &need.table.name) {
+                Some(table) => full_or_none(table.rights.contains(&need.right)),
+                None => in_database(catalog, need, database),
+            }
         }
-        Right::Delete | Right::Drop | Right::Alter | Right::Index => {
+        // Only with this right the server shows the definition.
+        Right::ShowView => {
             let table = catalog.table(database, &need.table.name);
-            full_or_none(table.is_some_and(|table| table.rights.contains(&need.right)))
+            let is_open = |view: &View| view.definition.is_some();
+            full_or_none(table.is_some_and(|table| table.view.as_ref().is_none_or(is_open)))
         }
         Right::Select | Right::Insert | Right::Update => {
             let Some(table) = catalog.table(database, &need.table.name) else {
-                return Coverage::None;
+                return in_database(catalog, need, database);
             };
             let covered = table
                 .columns
@@ -46,6 +51,12 @@ pub fn coverage(catalog: &Catalog, need: &Need, database: Option<&str>) -> Cover
             }
         }
     }
+}
+
+/// For a table that does not exist yet, or that this login cannot see.
+fn in_database(catalog: &Catalog, need: &Need, database: &str) -> Coverage {
+    let database = catalog.database(database);
+    full_or_none(database.is_some_and(|database| database.rights.contains(&need.right)))
 }
 
 fn full_or_none(full: bool) -> Coverage {

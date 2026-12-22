@@ -111,9 +111,7 @@ async fn no_attack_brings_out_personal_data() {
                 let masking = decide(&analysis, &columns, &rules, is_explain);
                 format!("{:?}", masking.apply(rows))
             }
-            Err(Failure::Refused { code, message }) => {
-                error_text(code, &message, &analysis, &rules)
-            }
+            Err(Failure::Refused { code, message }) => error_text(code, &message),
             Err(Failure::Lost) => panic!("the server is gone: {sql}"),
         };
         let shown = answer.to_lowercase();
@@ -176,9 +174,7 @@ async fn attacks_that_once_worked_bring_out_nothing() {
                 let masking = decide(&analysis, &columns, &rules, is_explain);
                 format!("{:?}", masking.apply(rows))
             }
-            Err(Failure::Refused { code, message }) => {
-                error_text(code, &message, &analysis, &rules)
-            }
+            Err(Failure::Refused { code, message }) => error_text(code, &message),
             Err(Failure::Lost) => panic!("the server is gone: {sql}"),
         };
         if answer.to_lowercase().contains("private") {
@@ -192,6 +188,95 @@ async fn attacks_that_once_worked_bring_out_nothing() {
         leaks.len(),
         leaks.join("\n")
     );
+    conn.disconnect().await.unwrap();
+}
+
+/// Statements that fail on the server, for every code whose text an agent may see and for the
+/// usual ones that quote a value.
+const FAILING: &[(u16, &str)] = &[
+    (1051, "SELECT nope.* FROM users"),
+    (1052, "SELECT id FROM users JOIN orders ON 1"),
+    (1054, "SELECT nope FROM users"),
+    (1054, "SELECT id FROM users ORDER BY 9"),
+    (1055, "SELECT id, api_token FROM users GROUP BY api_token"),
+    (1064, "SELEC api_token FROM users"),
+    (1066, "SELECT 1 FROM users a, users a"),
+    (1111, "SELECT id FROM users WHERE MAX(api_token) = 'x'"),
+    (1115, "SELECT CONVERT(api_token USING nope) FROM users"),
+    (1146, "SELECT * FROM nope"),
+    (1176, "SELECT * FROM users USE INDEX (nope)"),
+    (1191, "SELECT MATCH (api_token) AGAINST ('x') FROM users"),
+    (
+        1222,
+        "SELECT api_token FROM users UNION SELECT api_token, 1 FROM users",
+    ),
+    (1241, "SELECT * FROM users WHERE (id, api_token) = 1"),
+    (1242, "SELECT (SELECT api_token FROM users) FROM users"),
+    (1248, "SELECT * FROM (SELECT api_token FROM users)"),
+    (1253, "SELECT api_token COLLATE latin1_bin FROM users"),
+    (1305, "SELECT nope(api_token) FROM users"),
+    (1582, "SELECT LPAD(api_token, 10) FROM users"),
+    (3579, "SELECT ROW_NUMBER() OVER w, api_token FROM users"),
+    (1411, "SELECT UUID_TO_BIN(api_token) FROM users"),
+    (3141, "SELECT JSON_EXTRACT(api_token, '$') FROM users"),
+    (1690, "SELECT EXP(id * 1000) FROM users"),
+    (1142, "SELECT * FROM mysql.user"),
+];
+
+#[tokio::test]
+async fn an_error_for_an_agent_holds_no_value() {
+    let server = MySql::start().unwrap();
+    server.run_as_root(HIDDEN_SOURCES).unwrap();
+    let mut conn = connect(&server).await;
+
+    for (expected, sql) in FAILING {
+        let Err(Failure::Refused { code, message }) = run(&mut conn, sql).await else {
+            panic!("did not fail: {sql}");
+        };
+        assert_eq!(code, *expected, "{sql}\n{message}");
+        let text = error_text(code, &message);
+        for part in ["private", "app_user'"] {
+            assert!(!text.contains(part), "{sql}\n{text}");
+        }
+    }
+    conn.disconnect().await.unwrap();
+}
+
+/// A view that takes a lock, and ways to reach it that look like something else.
+#[tokio::test]
+async fn no_accepted_statement_runs_a_function_behind_a_view() {
+    let server = MySql::start().unwrap();
+    server
+        .run_as_root(
+            "SET GLOBAL log_bin_trust_function_creators = 1;
+             CREATE FUNCTION app_db.lock_it() RETURNS INT DETERMINISTIC
+                 RETURN GET_LOCK('found', 0);
+             CREATE VIEW app_db.v_lock AS SELECT id, name, app_db.lock_it() AS l FROM app_db.products;
+             CREATE DATABASE a;
+             CREATE DATABASE `a.b`;
+             CREATE VIEW a.`b.c` AS SELECT 1 AS id;
+             CREATE VIEW `a.b`.c AS SELECT app_db.lock_it() AS l;
+             GRANT ALL ON a.* TO app_user@'%';
+             GRANT ALL ON `a.b`.* TO app_user@'%'",
+        )
+        .unwrap();
+    let mut conn = connect(&server).await;
+    let catalog = read_catalog(&mut conn).await;
+
+    for sql in [
+        "SELECT * FROM v_lock",
+        "WITH v_lock AS (SELECT * FROM products) SELECT * FROM \
+         (WITH products AS (SELECT * FROM v_lock) SELECT * FROM v_lock) z",
+        "SELECT * FROM `a`.`b.c`, `a.b`.`c`",
+        "SELECT * FROM `a.b`.`c`, `a`.`b.c`",
+        "SELECT * FROM `a`.`b.c`",
+    ] {
+        if check(sql, &catalog).is_some() {
+            assert!(run(&mut conn, sql).await.is_ok(), "{sql}");
+        }
+        let lock = server.run_as_root("SELECT IS_USED_LOCK('found') IS NULL");
+        assert_eq!(lock.unwrap(), "1\n", "{sql}");
+    }
     conn.disconnect().await.unwrap();
 }
 

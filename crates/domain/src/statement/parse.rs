@@ -69,7 +69,8 @@ impl<'a> Source<'a> {
         })
     }
 
-    /// Leaves out the modifiers of `UPDATE` and `DELETE`, which the parser takes for tables.
+    /// Leaves out the modifiers of `UPDATE` and `DELETE`, which the parser takes for tables. Both
+    /// can stand behind `EXPLAIN` and `WITH` too.
     pub(super) fn without_modifiers(mut self) -> Self {
         let is_word = |token: &TokenWithSpan, words: &[&str]| match &token.token {
             Token::Word(word) if word.quote_style.is_none() => words
@@ -78,16 +79,44 @@ impl<'a> Source<'a> {
             _ => false,
         };
         let is_space = |token: &TokenWithSpan| matches!(token.token, Token::Whitespace(_));
-        let Some(start) = self.tokens.iter().position(|token| !is_space(token)) else {
+        let mut parentheses = 0_usize;
+        let mut before: Option<usize> = None;
+        let mut start = None;
+        for (index, token) in self.tokens.iter().enumerate() {
+            match token.token {
+                Token::LParen => parentheses += 1,
+                Token::RParen => parentheses = parentheses.saturating_sub(1),
+                _ => {}
+            }
+            if is_space(token) {
+                continue;
+            }
+            // At the beginning, behind `EXPLAIN` and `FORMAT = x`, and behind the last definition
+            // of a `WITH`.
+            let is_start = before.is_none_or(|before| {
+                let last = &self.tokens[before];
+                let equals = self.tokens[..before].iter().rev().find(|t| !is_space(t));
+                last.token == Token::RParen
+                    || is_word(last, &["EXPLAIN", "DESCRIBE", "DESC", "ANALYZE"])
+                    || equals.is_some_and(|equals| equals.token == Token::Eq)
+            });
+            if parentheses == 0 && is_start && is_word(token, &["UPDATE", "DELETE"]) {
+                start = Some(index);
+                break;
+            }
+            before = Some(index);
+        }
+        let Some(start) = start else {
             return self;
         };
-        if !is_word(&self.tokens[start], &["UPDATE", "DELETE"]) {
-            return self;
-        }
-        let modifiers = ["LOW_PRIORITY", "QUICK", "IGNORE"];
+        let modifiers: &[_] = if is_word(&self.tokens[start], &["DELETE"]) {
+            &["LOW_PRIORITY", "QUICK", "IGNORE"]
+        } else {
+            &["LOW_PRIORITY", "IGNORE"]
+        };
         let mut end = start + 1;
         while let Some(token) = self.tokens.get(end) {
-            if is_word(token, &modifiers) {
+            if is_word(token, modifiers) {
                 self.tokens.remove(end);
             } else if is_space(token) {
                 end += 1;

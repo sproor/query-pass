@@ -31,7 +31,7 @@ It solves two problems:
 - Table names without a database are resolved from the remembered tables. If more than one database matches, the app asks instead of guessing.
 - Statements that change data or structure are allowed on both `Prod` and `Local`, after a confirmation that shows the server, the profile and the full SQL. `UPDATE` and `DELETE` without `WHERE` get a separate red warning.
 - A `SELECT` the app cannot prove harmless, for example one that calls an unknown function, also needs a confirmation. Its profile is chosen as for a read, so it can run on a read-only server.
-- One statement runs at a time: the selected one, or the one under the cursor.
+- One statement runs at a time: the selected one, or the one under the cursor. The server itself confirms that it is one before anything runs.
 - Results show the first 1000 rows, with a button to load more. Cells can be copied and a result saved as CSV.
 - The editor has several tabs that survive a restart, SQL highlighting, and table and column suggestions.
 - The user's own queries are kept in a history: text, time, profile and outcome, without results.
@@ -52,7 +52,7 @@ It solves two problems:
 
 - Columns holding personal data (names, emails, phones, addresses, tokens) are masked in agent results by default. Columns are chosen by name rules that apply to every database, with exceptions for single columns. Both lists are editable.
 - A masked email looks like `i***@***.com`, a name like `I***`, a phone like `***42`. Addresses, tokens, passwords, computed values and values of unclear origin become `[masked]`.
-- Email addresses are masked by value as well, in every text that an agent receives.
+- Email addresses are masked by value as well, in every text that an agent receives, together with the unbroken piece of text around them.
 - Only the user can switch masking off, in the app, for 30 minutes. It then switches itself back on.
 - Masking applies to agents, not to the user's own queries.
 
@@ -97,7 +97,7 @@ Pattern: Explicit Architecture (Technical Layer)
 - **The allowlist fails closed.** Anything the parser cannot fully understand is refused. That includes multiple statements, executable comments (`/*! ... */`), optimizer hints (`/*+ ... */`), `INTO OUTFILE`, `INTO DUMPFILE`, locking reads and functions such as `SLEEP`, `BENCHMARK`, `GET_LOCK` and `LOAD_FILE`.
 - **Masking fails closed.** When the source of a result column cannot be determined and the query touches a masked column, the result column is masked. Some rare constructs next to a masked column hide the whole result, except literals and `COUNT`.
 - **Views are read through.** A view that calls a function outside the list, or cannot be read, is refused for agents: a stored function can do anything, also in a read-only transaction.
-- **Database errors can carry data.** When a query touches a masked column, the agent gets the error code and a general reason, not the server's own text.
+- **Database errors can carry data.** The agent sees the server's own text only for a fixed list of errors that name nothing but parts of its statement. For all others it gets the code and a general reason.
 - **Masking limits accidental exposure; it is not a hard barrier.** An agent can still test a guess in a `WHERE` clause.
 - **The limits cover the MCP server only.** An agent with unrestricted shell access under the user's own account can reach the keyring or run `mysql` itself. The README must say so.
 - **Host key checks stay on** for SSH tunnels.

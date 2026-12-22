@@ -49,12 +49,16 @@ pub enum StatementError {
     Modifier,
     #[error("only EXPLAIN without options is allowed")]
     ExplainOption,
+    #[error("_rowid is not allowed, write the name of the key")]
+    RowId,
     #[error("LATERAL is not allowed")]
     Lateral,
     #[error("{0} needs a length written as a number of at most 1000")]
     Length(&'static str),
     #[error("a filter in SHOW can call a function")]
     ShowFilter,
+    #[error("the server can run a part of the change to plan it")]
+    PlanOfChange,
     #[error("the view {view} cannot be proven harmless: {reason}")]
     View { view: String, reason: Box<Self> },
     #[error("its definition cannot be read")]
@@ -84,12 +88,14 @@ impl StatementError {
             | Self::SystemDatabase(_)
             | Self::Modifier
             | Self::Lateral
+            | Self::RowId
             | Self::HiddenDefinition
             | Self::OutOfSight(_)
             | Self::Length(_)
             | Self::AmbiguousName(_) => Effect::Harmless,
             Self::OptimizerHint
             | Self::ShowFilter
+            | Self::PlanOfChange
             | Self::View { .. }
             | Self::UserVariable(_)
             | Self::UnknownFunction(_)

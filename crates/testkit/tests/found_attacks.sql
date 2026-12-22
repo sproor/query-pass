@@ -86,3 +86,14 @@ SELECT email AS q, (SELECT q) FROM users GROUP BY email
 SELECT (SELECT w FROM (SELECT id AS w) d) AS r, email AS id FROM users
 SELECT u.email AS price, (SELECT (SELECT price) FROM users x LIMIT 1) FROM users u, products
 SELECT (SELECT email AS w FROM users GROUP BY w ORDER BY w LIMIT 1) AS r, (SELECT w) FROM (SELECT id AS w FROM products) p
+SELECT (SELECT COUNT(*) FROM (SELECT id AS api_token FROM products) p, products a JOIN products b ON UUID_TO_BIN(api_token)) FROM users
+SELECT (SELECT COUNT(*) FROM (SELECT id AS api_token FROM products) p JOIN (products y JOIN products z ON UUID_TO_BIN(api_token)) ON 1) FROM users
+SELECT id FROM users WHERE EXISTS (SELECT COUNT(*) AS r FROM (SELECT id AS api_token, id FROM products) p HAVING UUID_TO_BIN(api_token) IS NULL)
+SELECT (SELECT id FROM (SELECT id AS api_token, id FROM products) p GROUP BY id HAVING UUID_TO_BIN(api_token) LIMIT 1) FROM users
+SELECT (WITH q AS (SELECT COUNT(*) AS n FROM (SELECT id AS api_token FROM products) p HAVING UUID_TO_BIN(api_token) IS NULL) SELECT n FROM q) FROM users
+(SELECT id AS api_token FROM users) ORDER BY UUID_TO_BIN(api_token)
+((SELECT id AS api_token FROM users LIMIT 1)) ORDER BY UUID_TO_BIN(api_token)
+SELECT u.id, (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id AND UUID_TO_BIN(u.api_token)) AS n FROM users u
+SELECT u.id, (SELECT o.email FROM orders o WHERE o.user_id = u.id LIMIT 1) AS n FROM users u
+SELECT o.id, (SELECT CONCAT(u.email) FROM users u WHERE u.id = o.user_id) AS total FROM orders o
+SELECT o.id, u.email AS total FROM orders o RIGHT JOIN users u ON u.id = o.user_id

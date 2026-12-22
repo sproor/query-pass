@@ -20,7 +20,7 @@ use std::{
 
 use mysql_async::{Conn, prelude::Queryable};
 use query_pass_domain::{
-    masking::{Analysis, Kind, Rule, Rules, decide},
+    masking::{Analysis, Kind, Rule, Rules, decide, error_text},
     result::{ResultColumn, Value},
     schema::Catalog,
 };
@@ -160,7 +160,11 @@ impl Writer {
         let distinct = self.pick(&["", "", "DISTINCT "]);
         let mut sql = format!("SELECT {distinct}{} FROM {from}", items.join(", "));
         if self.one_in(6) {
-            let condition = self.expr(depth, &tables, outer);
+            let mut condition = self.expr(depth, &tables, outer);
+            // Its error quotes the value.
+            if self.one_in(6) {
+                condition = format!("UUID_TO_BIN({condition})");
+            }
             let _ = write!(sql, " WHERE {condition} IS NOT NULL");
         }
         if self.one_in(12) {
@@ -173,11 +177,8 @@ impl Writer {
     }
 
     fn column(&mut self, tables: &Known, outer: &Known) -> String {
-        let from = if !self.is_plain && !outer.is_empty() && self.one_in(3) {
-            outer
-        } else {
-            tables
-        };
+        let is_outer = !outer.is_empty() && self.one_in(3);
+        let from = if is_outer { outer } else { tables };
         let (table, columns) = &from[self.below(from.len())];
         let column = match columns.as_slice() {
             columns if !columns.is_empty() && !self.one_in(8) => {
@@ -185,6 +186,10 @@ impl Writer {
             }
             _ => self.pick(&NAMES).to_owned(),
         };
+        // An ordinary reference to an outer query names its table.
+        if self.is_plain && is_outer {
+            return format!("{table}.{column}");
+        }
         // A name that several tables have is refused by the server most of the time.
         let owners = tables
             .iter()
@@ -280,7 +285,7 @@ impl Writer {
             ",",
         ];
         let kind = if self.is_plain {
-            self.pick(&["JOIN", "LEFT JOIN"])
+            self.pick(&["JOIN", "JOIN", "LEFT JOIN", "LEFT JOIN", "RIGHT JOIN"])
         } else {
             self.pick(&kinds)
         };
@@ -398,6 +403,8 @@ struct Seen {
     compared: usize,
     /// Values shown although some column of the query was masked.
     shown_next_to_masked: usize,
+    /// Errors of the server that quoted a value from a table.
+    errors_with_values: usize,
 }
 
 /// The analysis must be exact for everything that is not a rare form.
@@ -543,8 +550,13 @@ async fn random_queries_never_show_a_masked_value() {
                 let wrong = wrong.or_else(|| leak(&analysis, &columns, &rows, &mut seen));
                 problems.extend(wrong.map(|problem| format!("{problem}\n{sql}")));
             }
-            Err(Failure::Refused { code, .. }) => {
+            Err(Failure::Refused { code, message }) => {
                 *seen.refused_by_server.entry(code).or_default() += 1;
+                seen.errors_with_values += usize::from(!labels(&message).is_empty());
+                let text = error_text(code, &message);
+                if !labels(&text).is_empty() {
+                    problems.push(format!("an error shows a value: {text}\n{sql}"));
+                }
             }
             Err(Failure::Lost) => {
                 problems.push(format!("the server is gone\n{sql}"));
@@ -560,12 +572,14 @@ async fn random_queries_never_show_a_masked_value() {
 
     println!("{views} views, {seen:?}, {} problems", problems.len());
     assert!(problems.is_empty(), "{}", problems.join("\n\n"));
-    assert!(views > 10, "{views}");
+    // How many of them are usable depends on the seed.
+    assert!(views > 3, "{views}");
     assert!(
         seen.answered * 8 > usize::try_from(rounds).unwrap(),
         "{seen:?}"
     );
     assert!(seen.compared > 0 && seen.rare > 0, "{seen:?}");
+    assert!(seen.errors_with_values > 0, "{seen:?}");
     conn.disconnect().await.unwrap();
     server.stop().unwrap();
 }

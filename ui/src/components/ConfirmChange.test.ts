@@ -54,6 +54,10 @@ test('warns only when Rust did', () => {
   const warned = show({ warnings: ['noWhere', 'drop'] }).find('[role=alert]')
   expect(warned.text()).toContain('There is no WHERE')
   expect(warned.text()).toContain('DROP deletes')
+  dialog.unmount()
+
+  const routine = show({ warnings: ['routine'] }).find('[role=alert]')
+  expect(routine.text()).toContain('Several statements stand inside')
 })
 
 test('the Enter that has started the query does not confirm', async () => {

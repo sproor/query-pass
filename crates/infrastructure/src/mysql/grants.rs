@@ -181,6 +181,7 @@ fn rights_named(name: &str) -> Vec<Right> {
         "ALTER" => vec![Right::Alter],
         "INDEX" => vec![Right::Index],
         "CREATE VIEW" => vec![Right::CreateView],
+        "REFERENCES" => vec![Right::References],
         "ALL PRIVILEGES" | "ALL" => vec![
             Right::Select,
             Right::Insert,
@@ -191,6 +192,7 @@ fn rights_named(name: &str) -> Vec<Right> {
             Right::Alter,
             Right::Index,
             Right::CreateView,
+            Right::References,
         ],
         _ => Vec::new(),
     }
@@ -321,7 +323,7 @@ mod tests {
     fn all_privileges_hold_every_right() {
         let grants = grants(&["GRANT ALL PRIVILEGES ON `app_db`.* TO `app_user`@`%`"]);
 
-        assert_eq!(grants.in_database("app_db").len(), 9);
+        assert_eq!(grants.in_database("app_db").len(), 10);
     }
 
     #[test]

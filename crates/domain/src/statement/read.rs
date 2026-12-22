@@ -16,6 +16,7 @@ const MAX_TEXT: usize = 256 * 1024;
 pub struct ReadStatement {
     sql: String,
     tables: Vec<TableRef>,
+    with_names: Vec<TableRef>,
     explain: bool,
 }
 
@@ -47,6 +48,7 @@ impl ReadStatement {
                 None => Ok(Self {
                     sql: sql.to_owned(),
                     tables: findings.tables,
+                    with_names: findings.with_names,
                     explain,
                 }),
             }
@@ -67,6 +69,11 @@ impl ReadStatement {
     /// Tables named in the statement, without names from `WITH`.
     pub fn tables(&self) -> &[TableRef] {
         &self.tables
+    }
+
+    /// Names from `WITH` that are used as tables.
+    pub(super) fn with_names(&self) -> &[TableRef] {
+        &self.with_names
     }
 
     pub fn is_explain(&self) -> bool {

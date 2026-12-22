@@ -18,6 +18,7 @@ const WARNINGS: Record<Warning, string> = {
   noWhere: 'There is no WHERE: every row of the table is affected.',
   drop: 'DROP deletes for good, with everything inside.',
   truncate: 'TRUNCATE deletes every row and cannot be undone.',
+  routine: 'Several statements stand inside. They run each time it is used, and the app does not check them.',
   hiddenCode: 'A comment like /*! … */ holds code that the server runs and the app does not check.',
 }
 

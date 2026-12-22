@@ -4,9 +4,10 @@ use std::{collections::HashSet, ops::ControlFlow};
 
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
-    AlterTableOperation, Assignment, AssignmentTarget, CreateTableLikeKind, Delete, Expr,
-    FromTable, Insert, ObjectName, ObjectNamePart, ObjectType, OnInsert, RenameTableNameKind,
-    SetExpr, Statement, TableFactor, TableObject, TableWithJoins, Update, visit_expressions,
+    AlterTableOperation, Assignment, AssignmentTarget, CreateTableLikeKind, DataType, Delete, Expr,
+    FromTable, Insert, LockType, ObjectName, ObjectNamePart, ObjectType, OnInsert, Query,
+    RenameTableNameKind, SetExpr, Statement, TableConstraint, TableFactor, TableObject,
+    TableWithJoins, Update, Visit, Visitor, visit_expressions,
 };
 
 use super::{
@@ -27,6 +28,9 @@ pub enum Right {
     Alter,
     Index,
     CreateView,
+    References,
+    /// To see the definition of a view. An ordinary table does not need it.
+    ShowView,
 }
 
 /// A right that the login must have for a statement.
@@ -44,6 +48,8 @@ pub enum Warning {
     Truncate,
     /// An executable comment, which the server runs and the app does not read.
     HiddenCode,
+    /// The body of a procedure, function, trigger or event holds several statements.
+    Routine,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -103,7 +109,14 @@ pub(super) fn analyse(statement: &Statement, mut walker: Walker) -> Change {
             }
             _ => {
                 walker.query(query);
-                Change::new(Vec::new()).reading(walker)
+                let mut locks = query.locks.iter();
+                let is_update = locks.any(|lock| lock.lock_type == LockType::Update);
+                let locked = walker.findings.tables.iter().filter(|_| is_update);
+                let locked = locked.map(|table| Need {
+                    right: Right::Update,
+                    table: table.clone(),
+                });
+                Change::new(locked.collect()).reading(walker)
             }
         },
         Statement::Insert(insert) => self::insert(insert, walker),
@@ -130,8 +143,10 @@ pub(super) fn analyse(statement: &Statement, mut walker: Walker) -> Change {
         | Statement::DropProcedure { .. }
         | Statement::DropTrigger(_) => Change::default().warn(Warning::Drop),
         Statement::CreateTable(table) => {
+            let mut rights = vec![Right::Create];
             if let Some(query) = &table.query {
                 walker.query(query);
+                rights.push(Right::Insert);
             }
             if let Some(
                 CreateTableLikeKind::Plain(like) | CreateTableLikeKind::Parenthesized(like),
@@ -139,7 +154,17 @@ pub(super) fn analyse(statement: &Statement, mut walker: Walker) -> Change {
             {
                 walker.table_name(&like.name);
             }
-            on_tables([&table.name], &[Right::Create]).reading(walker)
+            // The parser takes `(LIKE b)` for a column with the name of a reserved word.
+            for column in &table.columns {
+                let name = &column.name;
+                let is_like = name.quote_style.is_none() && name.value.eq_ignore_ascii_case("LIKE");
+                if let (true, DataType::Custom(like, _)) = (is_like, &column.data_type) {
+                    walker.table_name(like);
+                }
+            }
+            on_tables([&table.name], &rights)
+                .and(referenced(&table.constraints))
+                .reading(walker)
         }
         Statement::CreateView(view) => {
             walker.query(&view.query);
@@ -155,6 +180,9 @@ pub(super) fn analyse(statement: &Statement, mut walker: Walker) -> Change {
             let mut change = on_tables([&alter.name], &[Right::Alter]);
             for operation in &alter.operations {
                 match operation {
+                    AlterTableOperation::AddConstraint { constraint, .. } => {
+                        change = change.and(referenced(std::slice::from_ref(constraint)));
+                    }
                     AlterTableOperation::DropColumn { .. }
                     | AlterTableOperation::DropPartitions { .. } => {
                         change = change.warn(Warning::Drop);
@@ -164,7 +192,7 @@ pub(super) fn analyse(statement: &Statement, mut walker: Walker) -> Change {
                     } => {
                         change = change
                             .and(on_tables([&alter.name], &[Right::Drop]))
-                            .and(on_tables([name], &[Right::Create]));
+                            .and(on_tables([name], &[Right::Create, Right::Insert]));
                     }
                     _ => {}
                 }
@@ -174,10 +202,22 @@ pub(super) fn analyse(statement: &Statement, mut walker: Walker) -> Change {
         Statement::RenameTable(renames) => {
             let old = renames.iter().map(|rename| &rename.old_name);
             let new = renames.iter().map(|rename| &rename.new_name);
-            on_tables(old, &[Right::Alter, Right::Drop]).and(on_tables(new, &[Right::Create]))
+            on_tables(old, &[Right::Alter, Right::Drop])
+                .and(on_tables(new, &[Right::Create, Right::Insert]))
         }
         _ => Change::default(),
     }
+}
+
+/// Tables behind foreign keys. MySQL ignores a key that is written next to its column.
+fn referenced(constraints: &[TableConstraint]) -> Change {
+    let tables = constraints
+        .iter()
+        .filter_map(|constraint| match constraint {
+            TableConstraint::ForeignKey(key) => Some(&key.foreign_table),
+            _ => None,
+        });
+    on_tables(tables, &[Right::References])
 }
 
 fn insert(insert: &Insert, mut walker: Walker) -> Change {
@@ -192,9 +232,14 @@ fn insert(insert: &Insert, mut walker: Walker) -> Change {
         walker.query(source);
     }
     walker.exprs(values(&insert.assignments));
+    let mut reads_target = values(&insert.assignments).any(names_own_column);
     if let Some(OnInsert::DuplicateKeyUpdate(assignments)) = &insert.on {
         rights.push(Right::Update);
         walker.exprs(values(assignments));
+        reads_target |= values(assignments).any(names_own_column);
+    }
+    if reads_target {
+        rights.push(Right::Select);
     }
     on_tables([name], &rights).reading(walker)
 }
@@ -216,7 +261,8 @@ fn update(update: &Update, mut walker: Walker) -> Change {
     walker.exprs(&update.selection);
     walker.exprs(update.order_by.iter().map(|order| &order.expr));
     let reads_target = update.selection.is_some()
-        || named.len() > 1
+        || !update.order_by.is_empty()
+        || !update.table.joins.is_empty()
         || values(&update.assignments).any(names_a_column);
     if reads_target {
         walker.table_with_joins(&update.table);
@@ -252,7 +298,12 @@ fn delete(delete: &Delete, mut walker: Walker) -> Change {
     walker.exprs(&delete.selection);
     walker.exprs(delete.order_by.iter().map(|order| &order.expr));
     let joins = read.len() > 1 || read.iter().any(|table| !table.joins.is_empty());
-    if delete.selection.is_some() || joins {
+    // Also `DELETE a FROM a`, where a table stands in front of `FROM`.
+    let reads_target = delete.selection.is_some()
+        || !delete.order_by.is_empty()
+        || !delete.tables.is_empty()
+        || joins;
+    if reads_target {
         for table in read {
             walker.table_with_joins(table);
         }
@@ -275,6 +326,36 @@ fn on_rows(targets: Vec<TableRef>, right: Right) -> Change {
 
 fn values(assignments: &[Assignment]) -> impl Iterator<Item = &Expr> {
     assignments.iter().map(|assignment| &assignment.value)
+}
+
+/// The same outside of subqueries, which have tables of their own.
+fn names_own_column(expr: &Expr) -> bool {
+    #[derive(Default)]
+    struct Names {
+        depth: usize,
+    }
+    impl Visitor for Names {
+        type Break = ();
+
+        fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<()> {
+            self.depth += 1;
+            ControlFlow::Continue(())
+        }
+
+        fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<()> {
+            self.depth -= 1;
+            ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if self.depth == 0 && matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
+            {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    expr.visit(&mut Names::default()).is_break()
 }
 
 fn names_a_column(expr: &Expr) -> bool {

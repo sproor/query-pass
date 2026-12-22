@@ -74,10 +74,23 @@ fn decide(request: &Request<'_>, profiles: &[&Profile]) -> Decision {
     }
 
     let catalogs: Vec<_> = profiles.iter().map(|profile| &profile.catalog).collect();
-    let (created, existing): (Vec<_>, Vec<_>) = request
-        .needs
-        .iter()
-        .partition(|need| matches!(need.right, Right::Create | Right::CreateView));
+    let is_created = |need: &Need| matches!(need.right, Right::Create | Right::CreateView);
+    let exists = |table: &TableRef| {
+        catalogs.iter().any(|catalog| {
+            let mut databases = catalog.databases.iter();
+            databases.any(|database| {
+                let name = table.database.as_deref().unwrap_or(&database.name);
+                catalog.table(name, &table.name).is_some()
+            })
+        })
+    };
+    // Other rights on a new table, such as `INSERT`, belong to its database too.
+    let is_new = |need: &&Need| {
+        let mut needs = request.needs.iter();
+        let same = needs.any(|other| is_created(other) && other.table == need.table);
+        is_created(need) || (same && !exists(&need.table))
+    };
+    let (created, existing): (Vec<_>, Vec<_>) = request.needs.iter().partition(is_new);
     let existing: Vec<_> = existing.iter().map(|need| &need.table).collect();
     let mut database = match resolve(&existing, &catalogs, request.database) {
         Resolved::Database(database) => database,

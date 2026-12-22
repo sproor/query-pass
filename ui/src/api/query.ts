@@ -50,7 +50,7 @@ export interface Finished {
   outcome: Outcome
 }
 
-export type Warning = 'noWhere' | 'drop' | 'truncate' | 'hiddenCode'
+export type Warning = 'noWhere' | 'drop' | 'truncate' | 'hiddenCode' | 'routine'
 
 export interface Confirmation {
   id: number

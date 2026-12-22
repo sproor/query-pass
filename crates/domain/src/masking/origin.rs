@@ -4,7 +4,7 @@
 //! does not know ends as [`Origin::Unknown`].
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::ControlFlow,
 };
 
@@ -13,15 +13,15 @@ use sqlparser::ast::{
     FunctionArguments, GroupByExpr, Ident, InTarget, Join, JoinConstraint, JoinOperator,
     JsonTableColumn, LimitClause, NamedWindowDefinition, NamedWindowExpr, ObjectName,
     ObjectNamePart, OrderByExpr, OrderByKind, Query, Select, SelectItem,
-    SelectItemQualifiedWildcardKind, SetExpr, TableAlias, TableFactor, TableWithJoins,
-    WindowFrameBound, WindowSpec, WindowType, With, visit_relations,
+    SelectItemQualifiedWildcardKind, SetExpr, TableAlias, TableFactor, TableWithJoins, Visit,
+    Visitor, WindowFrameBound, WindowSpec, WindowType, With, visit_relations,
 };
 
 use crate::{
     schema::{Catalog, Table},
     statement::{
-        CheckedRead, clean_definition, is_allowed_function, is_introducer, is_system_database,
-        is_typed_literal,
+        CheckedRead, clean_definition, is_allowed_function, is_dual, is_introducer, is_row_id,
+        is_system_database, is_typed_literal,
         parse::{Source as Text, on_large_stack},
         plain_name, read_query, table_ref,
     },
@@ -103,7 +103,7 @@ pub fn analyse(read: &CheckedRead, catalog: &Catalog) -> Analysis {
         let table_names = known_tables(catalog);
         let mut analyser = Analyser::new(catalog, &table_names, read.database());
         let query = read_query(&statements);
-        let columns = query.and_then(|query| analyser.query(query));
+        let columns = query.and_then(|query| analyser.whole_query(query));
         let has_rare_form = analyser.has_rare_form();
         if has_rare_form {
             let namesakes = analyser.namesakes();
@@ -222,6 +222,9 @@ struct Analyser<'a> {
     /// Names given by `WITH` and by aliases so far, in lower case.
     with_names: HashSet<String>,
     aliases: HashSet<String>,
+    /// How often each name of a table, an alias or a `WITH` name stands in the whole query, in
+    /// lower case.
+    name_counts: HashMap<String, usize>,
     is_rare: bool,
     has_using: bool,
     /// A join without a condition, or one in parentheses.
@@ -238,6 +241,7 @@ impl<'a> Analyser<'a> {
             read: BTreeSet::new(),
             with_names: HashSet::new(),
             aliases: HashSet::new(),
+            name_counts: HashMap::new(),
             is_rare: false,
             has_using: false,
             has_loose_join: false,
@@ -324,6 +328,14 @@ impl<'a> Analyser<'a> {
     }
 
     // Queries
+
+    /// The outermost query.
+    fn whole_query(&mut self, query: &Query) -> Outputs {
+        let mut names = NameCounts::default();
+        let _ = query.visit(&mut names);
+        self.name_counts = names.0;
+        self.query(query)
+    }
 
     fn query(&mut self, query: &Query) -> Outputs {
         let outer_names = self.named.len();
@@ -614,7 +626,10 @@ impl<'a> Analyser<'a> {
             }
             let is_nested = matches!(relation, TableFactor::NestedJoin { .. });
             let right = self.table(relation, &left);
-            joined = self.join(joined, right, join_operator, before);
+            let is_ordinary = matches!(table.joins.as_slice(), [_])
+                && self.is_plain_table(&table.relation)
+                && self.is_plain_table(relation);
+            joined = self.join(joined, right, join_operator, before, is_ordinary);
             // `a JOIN b JOIN c USING (x)` means `(a JOIN b) JOIN c` for MySQL. The parser gives
             // the same tree as for `a JOIN (b JOIN c)`, where the columns have another order.
             if is_nested && is_unconditional(join_operator) {
@@ -631,6 +646,7 @@ impl<'a> Analyser<'a> {
         right: Joined,
         operator: &JoinOperator,
         before: &Joined,
+        is_ordinary: bool,
     ) -> Joined {
         let (constraint, first) = match operator {
             JoinOperator::Join(constraint)
@@ -676,11 +692,28 @@ impl<'a> Analyser<'a> {
         for origin in merged {
             self.note(origin);
         }
-        self.is_rare |= first == Side::Right;
+        // `a RIGHT JOIN b ON ...` of two plain tables holds no surprises.
+        let has_condition = matches!(constraint, JoinConstraint::On(_));
+        self.is_rare |= first == Side::Right && !(is_ordinary && has_condition);
         self.has_loose_join |= matches!(constraint, JoinConstraint::None);
         let by_condition = matches!(constraint, JoinConstraint::On(_) | JoinConstraint::None);
         joined.has_right_join |= by_condition && first == Side::Right;
         joined
+    }
+
+    /// An ordinary table, no view and no `WITH` name.
+    fn is_plain_table(&self, table: &TableFactor) -> bool {
+        let TableFactor::Table { name, .. } = table else {
+            return false;
+        };
+        let Some(table) = table_ref(name) else {
+            return false;
+        };
+        let is_with_name =
+            table.database.is_none() && self.named.iter().any(|named| named.name == table.name);
+        let database = table.database.as_deref().or(self.database);
+        let found = database.and_then(|database| self.catalog.table(database, &table.name));
+        !is_with_name && found.is_some_and(|table| table.view.is_none())
     }
 
     /// Runs `work` where the columns of `joined` can be seen.
@@ -748,6 +781,9 @@ impl<'a> Analyser<'a> {
     }
 
     fn named_table(&mut self, name: &ObjectName, alias: &Option<TableAlias>) -> Source {
+        if is_dual(name) {
+            return derived(Some(Vec::new()), None);
+        }
         let Some(table) = table_ref(name) else {
             self.unknown();
             return derived(None, alias.as_ref());
@@ -862,7 +898,7 @@ impl<'a> Analyser<'a> {
             columns_left: self.columns_left,
             ..Analyser::new(self.catalog, self.table_names, Some(database))
         };
-        let columns = inner.query(&query);
+        let columns = inner.whole_query(&query);
         self.columns_left = inner.columns_left;
         // The server can put values from the conditions of a view into an error text too.
         self.is_rare |= inner.has_rare_form();
@@ -1118,6 +1154,8 @@ impl<'a> Analyser<'a> {
     /// Finds the column that a name means, from the innermost query outwards.
     fn column(&mut self, name: &[Ident]) -> Origin {
         let origin = match name {
+            // The key of a table, which no list of columns shows under this name.
+            [.., column] if is_row_id(&column.value) => Origin::Unknown,
             [column] if is_reserved_function(column) => Origin::Safe,
             [column] => self.short_name(&column.value),
             [table, column] => self.long_name(None, &table.value, &column.value),
@@ -1133,7 +1171,7 @@ impl<'a> Analyser<'a> {
 
     fn short_name(&mut self, name: &str) -> Origin {
         for (depth, scope) in self.scopes.iter().rev().enumerate() {
-            // A reference to an outer query.
+            // A reference to an outer query without a table in front.
             self.is_rare |= depth > 0;
             let here = find(&scope.joined.columns, name);
             // In HAVING and ORDER BY the name can mean the SELECT list as well.
@@ -1165,8 +1203,11 @@ impl<'a> Analyser<'a> {
 
     fn long_name(&mut self, database: Option<&str>, table: &str, column: &str) -> Origin {
         let table_names = self.catalog.table_names;
+        // Nothing else in the query has this name, so it is clear which table is meant.
+        let count = self.name_counts.get(&table.to_lowercase());
+        let is_clear = database.is_none() && count == Some(&1);
         for (depth, scope) in self.scopes.iter().rev().enumerate() {
-            self.is_rare |= depth > 0;
+            self.is_rare |= depth > 0 && !is_clear;
             match scope.joined.source(database, table, table_names) {
                 Err(_) => return Origin::Unknown,
                 Ok(None) => {}
@@ -1179,6 +1220,46 @@ impl<'a> Analyser<'a> {
             }
         }
         Origin::Unknown
+    }
+}
+
+/// Counts every name that a table can have in a query.
+#[derive(Default)]
+struct NameCounts(HashMap<String, usize>);
+
+impl NameCounts {
+    fn add(&mut self, name: &str) {
+        *self.0.entry(name.to_lowercase()).or_default() += 1;
+    }
+}
+
+impl Visitor for NameCounts {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        for cte in query.with.iter().flat_map(|with| &with.cte_tables) {
+            self.add(&cte.alias.name.value);
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, table: &TableFactor) -> ControlFlow<()> {
+        let alias = match table {
+            TableFactor::Table { name, alias, .. } => {
+                if let Some(table) = table_ref(name) {
+                    self.add(&table.name);
+                }
+                alias
+            }
+            TableFactor::Derived { alias, .. }
+            | TableFactor::JsonTable { alias, .. }
+            | TableFactor::NestedJoin { alias, .. } => alias,
+            _ => &None,
+        };
+        if let Some(alias) = alias {
+            self.add(&alias.name.value);
+        }
+        ControlFlow::Continue(())
     }
 }
 

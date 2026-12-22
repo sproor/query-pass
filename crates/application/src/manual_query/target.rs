@@ -6,7 +6,9 @@ use query_pass_domain::{
         select,
     },
     schema::{Catalog, Resolved, ServerInfo, TableNames, resolve},
-    statement::{Need, Right, StatementError, StatementKind, TableRef, is_system_database},
+    statement::{
+        Need, Right, ShownDatabase, StatementError, StatementKind, TableRef, is_system_database,
+    },
 };
 
 /// Shown to the user before a change and next to every result.
@@ -75,13 +77,11 @@ struct Needs<'a> {
 fn needs(kind: &StatementKind) -> Needs<'_> {
     let (known, is_change, reason) = match kind {
         // A read-only server refuses even the plan of a change.
-        StatementKind::Inspection { needs } => {
-            let plans_change = needs.iter().any(|need| need.right != Right::Select);
+        StatementKind::Inspection { needs, .. } | StatementKind::UnprovenRead { needs, .. } => {
+            let plans_change = needs.iter().any(|need| changes_rows(need.right));
             (Some(needs.as_slice()), plans_change, None)
         }
-        StatementKind::Read { needs } | StatementKind::UnprovenRead { needs, .. } => {
-            (Some(needs.as_slice()), false, None)
-        }
+        StatementKind::Read { needs, .. } => (Some(needs.as_slice()), false, None),
         StatementKind::Change(change) => (change.needs.as_deref(), true, None),
         StatementKind::Unreadable { reason, .. } | StatementKind::Unsupported { reason } => {
             (None, true, Some(reason))
@@ -91,6 +91,29 @@ fn needs(kind: &StatementKind) -> Needs<'_> {
         known,
         is_change,
         reason,
+    }
+}
+
+fn changes_rows(right: Right) -> bool {
+    matches!(right, Right::Insert | Right::Update | Right::Delete)
+}
+
+/// The database that a statement such as `SHOW TABLES` is about. `None` if it is about none.
+fn shown_database(
+    kind: &StatementKind,
+    chosen: Option<&str>,
+    offered: Vec<String>,
+) -> Result<Option<String>, NoTarget> {
+    let StatementKind::Inspection { database, .. } = kind else {
+        return Ok(None);
+    };
+    match (database, chosen) {
+        (ShownDatabase::NotNeeded, _) => Ok(None),
+        (ShownDatabase::Named(name), _) => Ok(Some(name.clone())),
+        (ShownDatabase::Missing, Some(chosen)) => Ok(Some(chosen.to_owned())),
+        // The server then says what is wrong.
+        (ShownDatabase::Missing, None) if offered.is_empty() => Ok(None),
+        (ShownDatabase::Missing, None) => Err(NoTarget::ChooseDatabase(offered)),
     }
 }
 
@@ -137,7 +160,19 @@ impl Candidates {
             is_change: needs.is_change,
             database,
         };
-        let (id, database) = match select(&request, &self.profiles) {
+        // A login that does not see the database would be refused.
+        let shown = shown_database(kind, database, self.databases())?;
+        let sees = |profile: &&Profile| {
+            let shown = shown.as_deref();
+            shown.is_none_or(|shown| profile.catalog.database(shown).is_some())
+        };
+        let seeing: Vec<_> = self.profiles.iter().filter(sees).cloned().collect();
+        let offered = if seeing.is_empty() {
+            &self.profiles
+        } else {
+            &seeing
+        };
+        let (id, database) = match select(&request, offered) {
             Decision::Chosen { profile, database } => (profile, database),
             Decision::ChooseDatabase(databases) => return Err(NoTarget::ChooseDatabase(databases)),
             Decision::UnknownTables(tables) => {
@@ -229,7 +264,10 @@ impl Candidates {
         let connection = connection.ok_or(NoTarget::ProfileGone)?;
         let database = match database {
             Some(chosen) => Some(chosen.to_owned()),
-            None => database_in(&catalog, needs(kind).known)?,
+            None => match shown_database(kind, None, databases(&catalog))? {
+                Some(_) => None,
+                None => database_in(&catalog, needs(kind).known)?,
+            },
         };
         Ok(Target {
             connection: connection.clone(),
@@ -267,7 +305,16 @@ fn database_in(catalog: &Catalog, needs: Option<&[Need]>) -> Result<Option<Strin
             _ => Err(NoTarget::ChooseDatabase(all)),
         };
     };
-    let is_new = |need: &&Need| matches!(need.right, Right::Create | Right::CreateView);
+    let is_created = |need: &Need| matches!(need.right, Right::Create | Right::CreateView);
+    let is_known = |name: &str| {
+        all.iter()
+            .any(|database| catalog.table(database, name).is_some())
+    };
+    let is_new = |need: &&Need| {
+        let mut needs = needs.iter();
+        let same = needs.any(|other| is_created(other) && other.table == need.table);
+        is_created(need) || (same && !is_known(&need.table.name))
+    };
     let is_short = |need: &&Need| need.table.database.is_none();
     let existing: Vec<_> = needs
         .iter()

@@ -650,7 +650,8 @@ fn units_are_not_columns() {
 fn rare_forms_are_marked() {
     for sql in [
         "SELECT x FROM users, JSON_TABLE('[1]', '$' COLUMNS (x INT PATH '$')) j",
-        "SELECT 1 FROM users RIGHT JOIN orders ON 1",
+        "SELECT 1 FROM users RIGHT JOIN orders ON 1 JOIN products ON 1",
+        "SELECT 1 FROM users RIGHT JOIN orders",
         "SELECT 1 FROM users NATURAL JOIN orders",
         "SELECT 1 FROM users u JOIN products p JOIN orders o USING (id)",
         "SELECT 1 FROM users u, products p JOIN orders o USING (id)",
@@ -663,8 +664,7 @@ fn rare_forms_are_marked() {
         "SELECT 1 FROM users products",
         "SELECT 1 FROM (SELECT 1 x) products",
         "SELECT app_db.u.id FROM users u",
-        "SELECT (SELECT u.id) FROM users u",
-        "SELECT id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.id = u.id)",
+        "SELECT (SELECT id) FROM users u",
         "SELECT 1 FROM right_view",
     ] {
         assert!(analysis(sql).has_rare_form, "{sql}");
@@ -686,7 +686,8 @@ fn rare_forms_are_marked() {
 
 #[test]
 fn in_a_rare_form_a_name_counts_for_every_table() {
-    let sql = "SELECT 1 FROM users RIGHT JOIN products ON 1 WHERE products.name = 'x'";
+    let sql =
+        "SELECT 1 FROM users JOIN orders ON 1 RIGHT JOIN products ON 1 WHERE products.name = 'x'";
     assert_eq!(used(sql).0, "products.name users.name");
     let sql = "SELECT 1 FROM users LEFT JOIN products ON 1 WHERE products.name = 'x'";
     assert_eq!(used(sql).0, "products.name");
@@ -786,4 +787,102 @@ fn long_chains_do_not_exhaust_the_stack() {
         "-"
     );
     assert_eq!(origins(&vec!["SELECT 1"; 1490].join(" UNION ")), "-");
+}
+
+#[test]
+fn the_hidden_name_of_a_key_in_a_view_is_unknown() {
+    let sql = "select `app_db`.`cards`.`_rowid` AS `n` from `app_db`.`cards`";
+    let short = "select `_rowid` AS `n` from (select 1 AS `_rowid`) `t`";
+    let catalog = catalog(vec![database(
+        "app_db",
+        vec![
+            table("cards", "card_number label"),
+            view("keys", "n", Some(sql)),
+            view("odd", "n", Some(short)),
+        ],
+    )]);
+
+    for name in ["keys", "odd"] {
+        let analysis = checked(&format!("SELECT n FROM {name}"), &catalog).unwrap();
+        assert_eq!(analysis.columns, Some(vec![Origin::Unknown]), "{name}");
+        assert!(analysis.has_unresolved);
+    }
+}
+
+#[test]
+fn a_view_is_checked_also_when_a_with_has_its_name() {
+    let calls = "select `app_db`.`lock_it`() AS `l`";
+    let around = "with `v_lock` as (select 1 AS `l`) select `v_lock`.`l` AS `l` from `v_lock`";
+    let catalog = catalog(vec![
+        database(
+            "app_db",
+            vec![
+                table("products", "id"),
+                view("v_lock", "l", Some(calls)),
+                view("around", "l", Some(around)),
+            ],
+        ),
+        database("a", vec![view("b.c", "id", Some("select 1 AS `id`"))]),
+        database("a.b", vec![view("c", "l", Some(calls))]),
+    ]);
+
+    for sql in [
+        "WITH v_lock AS (SELECT * FROM products) SELECT * FROM \
+         (WITH products AS (SELECT * FROM v_lock) SELECT * FROM v_lock) z",
+        "WITH v_lock AS (SELECT 1 AS l) SELECT * FROM v_lock",
+        "SELECT * FROM around",
+        "SELECT * FROM `a`.`b.c`, `a.b`.`c`",
+        "SELECT * FROM `a.b`.`c`, `a`.`b.c`",
+    ] {
+        let refused = checked(sql, &catalog).map(|_| ());
+        assert!(
+            matches!(refused, Err(CheckError::View { .. })),
+            "{sql}\n{refused:?}"
+        );
+    }
+    for sql in [
+        "WITH q AS (SELECT 1 AS id) SELECT * FROM q",
+        "WITH products AS (SELECT 1 AS id) SELECT * FROM products",
+        "SELECT * FROM `a`.`b.c`",
+    ] {
+        assert!(checked(sql, &catalog).is_ok(), "{sql}");
+    }
+}
+
+#[test]
+fn ordinary_references_to_an_outer_query_are_no_rare_form() {
+    for sql in [
+        "SELECT u.id, u.name, (SELECT COUNT(*) FROM orders o WHERE o.id = u.id) AS n FROM users u",
+        "SELECT o.id FROM orders o WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = o.id AND u.email IS NOT NULL)",
+        "SELECT id, name FROM products p WHERE EXISTS (SELECT 1 FROM orders o WHERE o.id = p.id)",
+        "SELECT users.id FROM users WHERE users.id IN (SELECT orders.id FROM orders WHERE orders.email = users.email)",
+        "SELECT o.id, p.name FROM orders o RIGHT JOIN products p ON o.id = p.id",
+    ] {
+        assert!(!analysis(sql).has_rare_form, "{sql}");
+    }
+    for sql in [
+        // Without a table in front, or with a name that something else has too.
+        "SELECT id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.id = name)",
+        "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders u2, (SELECT 1 AS x) u WHERE u2.id = u.x AND name = 1)",
+        "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.id = u.id) AND EXISTS (SELECT 1 FROM products u)",
+        "SELECT orders.id FROM users orders WHERE EXISTS (SELECT 1 FROM app_db.orders o WHERE o.id = orders.id)",
+        "WITH u AS (SELECT 1 AS id) SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.id = u.id)",
+        "SELECT id FROM users WHERE EXISTS (SELECT 1 FROM orders o WHERE o.id = app_db.users.id)",
+        // More than two plain tables.
+        "SELECT 1 FROM orders o JOIN users u ON o.id = u.id RIGHT JOIN products p ON o.id = p.id",
+        "SELECT 1 FROM (SELECT id FROM orders) o RIGHT JOIN products p ON o.id = p.id",
+        "WITH q AS (SELECT 1 AS id) SELECT 1 FROM q RIGHT JOIN products p ON q.id = p.id",
+        "SELECT 1 FROM contacts c RIGHT JOIN products p ON c.id = p.id",
+        "SELECT 1 FROM orders o RIGHT JOIN products p USING (id)",
+    ] {
+        assert!(analysis(sql).has_rare_form, "{sql}");
+    }
+}
+
+#[test]
+fn dual_has_no_columns() {
+    let analysis = analysis("SELECT 1, 'x' FROM DUAL");
+
+    assert_eq!(analysis.columns, Some(vec![Origin::Safe, Origin::Safe]));
+    assert!(!analysis.has_unresolved);
 }

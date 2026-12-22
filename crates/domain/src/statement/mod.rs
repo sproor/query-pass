@@ -17,15 +17,16 @@ use std::fmt;
 use sqlparser::ast::{Query, Statement};
 
 pub use allowlist::INTRODUCERS;
-pub(crate) use allowlist::{is_introducer, is_typed_literal, table_ref};
+pub(crate) use allowlist::{is_dual, is_introducer, is_typed_literal, table_ref};
 pub(crate) use checked::clean_definition;
 pub use checked::{CheckError, CheckedRead};
 pub use error::{Effect, StatementError};
 pub use functions::ALLOWED_FUNCTIONS;
 pub(crate) use functions::{is_allowed as is_allowed_function, plain_name};
-pub use kind::{StatementKind, classify};
+pub use kind::{ShownDatabase, StatementKind, classify};
 pub use read::ReadStatement;
-pub use split::{single_statement, statement_at};
+pub use split::{may_be_sent_as_text, single_statement, statement_at};
+pub(crate) use tokens::is_row_id;
 pub use write::{Change, Need, Right, Warning};
 
 /// A table as it is written in a statement.

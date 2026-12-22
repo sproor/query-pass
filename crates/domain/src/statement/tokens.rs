@@ -61,6 +61,9 @@ pub(super) fn findings(source: &Source<'_>) -> Vec<StatementError> {
         match &token.token {
             Token::Word(word) => {
                 findings.extend(variable(word));
+                if is_row_id(&word.value) {
+                    findings.push(StatementError::RowId);
+                }
                 findings.extend(infix_mod(tokens, index));
                 let next = tokens.get(index + 1).map(|token| &token.token);
                 let after = tokens[index + 1..]
@@ -198,6 +201,11 @@ fn infix_mod(tokens: &[TokenWithSpan], index: usize) -> Option<StatementError> {
         .find(|token| !matches!(token.token, Token::Whitespace(_)));
     let is_call = next.is_some_and(|token| token.token == Token::LParen);
     (is_mod && !after_period && !is_call).then_some(StatementError::InfixMod)
+}
+
+/// MySQL's own name for the integer key of a table. No list of columns has it.
+pub(crate) fn is_row_id(name: &str) -> bool {
+    name.eq_ignore_ascii_case("_rowid")
 }
 
 fn variable(word: &Word) -> Option<StatementError> {
