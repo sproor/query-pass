@@ -15,14 +15,26 @@ query-pass is a local Linux desktop app that runs SQL against several MySQL logi
 
 ## Project Structure
 
-The project is set up but has no application code yet.
+The workspace, the checks and the test server exist. The crates have no application code yet.
 
 ```
 query-pass/
+├── crates/
+│   ├── domain/           # Pure rules, no I/O
+│   ├── application/      # Use cases
+│   ├── infrastructure/   # Adapters: MySQL, SQLite, keyring, SSH
+│   ├── ipc/              # Messages between the app and the MCP binary
+│   ├── mcp/              # `query-pass-mcp`, the stdio MCP server
+│   └── testkit/          # Disposable MySQL servers with sample data, for tests only
+├── src-tauri/            # Desktop app
+├── ui/                   # Vue frontend
+├── scripts/              # Repository checks: layer rules, no real addresses
+├── .github/workflows/    # The same checks and all tests on GitHub Actions
 ├── .ai-factory/          # Project context for AI agents
 │   ├── config.yaml       # AI Factory settings
 │   ├── DESCRIPTION.md    # Product specification and tech stack
 │   ├── ARCHITECTURE.md   # Architecture rules and target folder structure
+│   ├── plans/            # Implementation plans
 │   └── rules/base.md     # Coding conventions
 ├── .claude/skills/       # Third-party skills, installed locally and not committed
 ├── skills-lock.json      # Source and exact version of each skill
@@ -33,7 +45,12 @@ After cloning, restore the skills with `npx skills install`.
 
 ## Key Entry Points
 
-None yet. The planned ones are described in `.ai-factory/ARCHITECTURE.md`.
+| Command | What it does |
+|---------|--------------|
+| `npm --prefix ui run tauri dev` | Starts the app |
+| `cargo run -p query-pass-testkit --example serve` | Starts two MySQL servers with sample data until Ctrl-C |
+| `cargo test --workspace` | Runs all Rust tests; they start their own MySQL |
+| `scripts/check-layers.sh` | Checks the dependency rules from `ARCHITECTURE.md` |
 
 ## Documentation
 

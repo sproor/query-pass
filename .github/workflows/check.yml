@@ -1,0 +1,66 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      # Installs the version named in rust-toolchain.toml.
+      - name: Install Rust
+        run: cargo --version
+
+      - name: No real addresses in the repository
+        run: scripts/check-addresses.py
+
+      - name: Layer rules
+        run: scripts/check-layers.sh
+
+      - name: The checks themselves
+        run: scripts/test-checks.sh
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # The image has MySQL 8.0. Its service stays off: testkit starts its own servers.
+      - name: Rust tests
+        run: cargo test --workspace --locked
+        env:
+          LOG_LEVEL: debug
+
+      - name: Install frontend packages
+        run: npm --prefix ui ci
+
+      - name: Frontend build
+        run: npm --prefix ui run build
+
+      - name: Frontend tests
+        run: npm --prefix ui test

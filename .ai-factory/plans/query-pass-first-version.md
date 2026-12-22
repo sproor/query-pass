@@ -130,7 +130,7 @@ Rules for every task:
 
 Result: an empty app window opens, tests can start their own MySQL, and the risky assumptions are confirmed or replaced.
 
-- [ ] **Task 1: Toolchain and workspace**
+- [x] **Task 1: Toolchain and workspace**
   - Files: `Cargo.toml`, `rust-toolchain.toml`, `crates/{domain,application,infrastructure,ipc,mcp,testkit}/Cargo.toml` and `src/lib.rs` (`mcp/src/main.rs`), `src-tauri/{Cargo.toml,build.rs,tauri.conf.json,src/lib.rs,src/main.rs,src/logging.rs}`, `ui/{package.json,vite.config.ts,tsconfig.json,index.html,src/main.ts,src/App.vue}`, `.gitignore`, `LICENSE` (MIT)
   - Do: the system packages and Rust 1.100 are already installed. For the README they are:
     - `sudo apt install rustup libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
@@ -144,7 +144,7 @@ Result: an empty app window opens, tests can start their own MySQL, and the risk
   - Verify: `cargo test --workspace`, `npm --prefix ui run build`, `npm --prefix ui run tauri dev`
   - Logging: `tracing-subscriber` reads `LOG_LEVEL`, default `info`, output to stderr. `INFO` on start with version and mode
 
-- [ ] **Task 2: Disposable MySQL for tests**
+- [x] **Task 2: Disposable MySQL for tests**
   - Files: `crates/testkit/src/{lib.rs,server.rs,fixtures.rs}`, `crates/testkit/fixtures/schema.sql`, `crates/testkit/fixtures/users.sql`, `crates/testkit/examples/serve.rs`
   - Do: start `/usr/sbin/mysqld` as the current user with `--no-defaults`, a data directory in `/tmp/query-pass-test-<random>/`, a free port on `127.0.0.1`, its own socket, `--mysqlx=OFF`, `--skip-log-bin`. Prepare the data directory once with `--initialize-insecure` and copy it for each test run without `auto.cnf`, so each server gets its own `server_uuid`. On drop, stop the server with `mysqladmin --no-defaults --socket=<its socket> -u root shutdown`, wait for the process with a time limit, and only then delete the directory; if the process does not end, keep the directory and fail with its path. Do not rely on signals. When a run starts, it stops servers left by a crashed run in the same way: a `/tmp/query-pass-test-*` directory whose owner process is gone. `cargo run -p query-pass-testkit --example serve` starts the normal and the read-only server with the fixtures, prints the ports and invented logins, and stops both on Ctrl-C. Fixtures: `app_db` and `other_db` with a table of the same name, personal-data columns, a view with a renamed email column, a login with direct rights, a login with rights only through `app_role` that is not active by default, a login with rights to part of the columns. A second server runs with `super_read_only=ON`.
   - Result: `testkit::MySql::start()` returns host, port and logins
@@ -154,7 +154,7 @@ Result: an empty app window opens, tests can start their own MySQL, and the risk
   - Logging: `DEBUG` with port and directory, `ERROR` with the tail of the server's error log if it does not start
   - Fallback: if AppArmor blocks the start, stop and ask the user before using Docker
 
-- [ ] **Task 3: Checks on GitHub Actions**
+- [x] **Task 3: Checks on GitHub Actions**
   - Files: `.github/workflows/check.yml`
   - Do: on `ubuntu-24.04`, install the packages from Task 1, then run formatting, Clippy, the layer script, Rust tests and frontend tests. MySQL 8.0 is already in the image; its service stays off, `testkit` starts its own. Add a step that fails if a tracked file holds an IP address outside loopback and documentation ranges.
   - Result: checks run on every push to the private repository. Making it public is the user's step
