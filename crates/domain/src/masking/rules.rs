@@ -2,6 +2,8 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
+use crate::schema::Holds;
+
 use super::origin::{Analysis, ColumnRef};
 
 /// What a column holds. Ordered from the most to the least that an agent may see of it.
@@ -55,14 +57,19 @@ pub struct Rules {
 impl Default for Rules {
     fn default() -> Self {
         // Wide on purpose: an extra mask can be lifted by an exception, a missed column is shown.
+        // `masking_rules.rs` in the tests checks them on the tables of well-known applications.
         let defaults: [(Kind, &[&str]); 5] = [
-            (Kind::Email, &["*email*"]),
-            (Kind::Phone, &["*phone*", "*mobile*"]),
+            (Kind::Email, &["*email*", "*e_mail*", "mail", "*_mail"]),
+            (
+                Kind::Phone,
+                &["*phone*", "*mobile*", "*fax*", "tel*", "*_tel"],
+            ),
             (
                 Kind::Name,
                 &[
                     "name",
                     "login",
+                    "*_login",
                     "nick*",
                     "sur*name",
                     "*first*name",
@@ -73,25 +80,68 @@ impl Default for Rules {
                     "*customer*name",
                     "*client*name",
                     "*contact*name",
+                    "*contact*person*",
                     "*holder*name",
+                    "*display*name",
+                    "*given*",
+                    "*family*",
+                    "*author*",
+                    "*recipient*",
                 ],
             ),
             (
                 Kind::Address,
-                &["*address*", "street", "postcode", "*birth*"],
+                &[
+                    "*address*",
+                    "*street*",
+                    "*postcode*",
+                    "*postal*",
+                    "zip*",
+                    "*_zip",
+                    "*birth*",
+                    "dob",
+                    "*_dob",
+                    "ip",
+                    "*_ip",
+                    "ip_*",
+                ],
             ),
             (
                 Kind::Secret,
                 &[
-                    "*password*",
-                    "*passwd*",
+                    "*pass*",
+                    "*pwd*",
                     "*token*",
                     "*secret*",
                     "*_hash",
-                    "*passport*",
                     "*iban*",
-                    "*api*key*",
+                    "*bank*account*",
+                    "*account*number*",
                     "*card*number*",
+                    "cvv*",
+                    "cvc*",
+                    "pin",
+                    "*_pin",
+                    "otp*",
+                    "*_otp",
+                    "ssn",
+                    "*_ssn",
+                    "dni",
+                    "*tax*",
+                    "vat*",
+                    "*_vat",
+                    "*api*key*",
+                    "*private*key*",
+                    "*secure*key*",
+                    "*session*key*",
+                    "*activation*key*",
+                    "*access*key*",
+                    "*auth*key*",
+                    "*reset*key*",
+                    "*recovery*code*",
+                    "*activation*code*",
+                    "*verification*code*",
+                    "*security*code*",
                 ],
             ),
         ];
@@ -117,7 +167,7 @@ impl Rules {
         let matching = self
             .rules
             .iter()
-            .filter(|rule| rule.pattern.matches(&column.column));
+            .filter(|rule| rule.pattern.matches(&column.column) && !rule.is_misled_by(column));
         matching.map(|rule| rule.kind).max()
     }
 
@@ -128,6 +178,23 @@ impl Rules {
                 .used
                 .iter()
                 .any(|column| self.kind_of(column).is_some())
+    }
+}
+
+impl Rule {
+    /// Whether the type of the column shows that the name only looks personal: a flag, a counter,
+    /// a reference, an amount or the time of an event. A date of birth is an [`Kind::Address`], and
+    /// a rule for exactly this name always counts.
+    fn is_misled_by(&self, column: &ColumnRef) -> bool {
+        if self.kind == Kind::Address || !self.pattern.0.contains('*') {
+            return false;
+        }
+        let name = column.column.to_ascii_lowercase();
+        match column.holds {
+            Holds::Anything => false,
+            Holds::Flag | Holds::Fraction | Holds::Moment => true,
+            Holds::WholeNumber => name.ends_with("_id") || name.ends_with("_count"),
+        }
     }
 }
 
