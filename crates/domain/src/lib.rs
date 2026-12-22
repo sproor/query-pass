@@ -1,7 +1,5 @@
 //! Rules that decide what may run, which profile runs it and what is masked. No I/O.
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn crate_builds() {}
-}
+pub mod profile;
+pub mod schema;
+pub mod statement;

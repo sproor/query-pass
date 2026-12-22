@@ -11,7 +11,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-
+serde.workspace = true
+sqlparser.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
-sqlparser.workspace = true
+proptest = "1.12"
+serde_json = "1"

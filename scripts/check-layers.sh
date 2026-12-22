@@ -14,7 +14,7 @@ fi
 # `own`: crates of this workspace, in every dependency section.
 # `only`: the complete list of allowed outside libraries. `never`: refused outside libraries.
 rules='{
-  "query-pass-domain":         {"own": [], "only": ["sqlparser", "thiserror", "tracing"]},
+  "query-pass-domain":         {"own": [], "only": ["serde", "sqlparser", "thiserror", "tracing"]},
   "query-pass-application":    {"own": ["query-pass-domain"], "only": ["thiserror", "tracing"]},
   "query-pass-infrastructure": {"own": ["query-pass-domain"], "never": ["tauri", "rmcp"]},
   "query-pass-ipc":            {"own": [], "only": ["serde", "serde_json", "thiserror"]},

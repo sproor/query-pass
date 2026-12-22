@@ -1,0 +1,72 @@
+[
+  {
+    "connection": {
+      "id": "main", "name": "main", "environment": "prod", "host": "db.example.com",
+      "port": 3306, "user": "app_user", "tunnel": null, "available_to_agents": true
+    },
+    "catalog": {
+      "table_names": "case_sensitive",
+      "read_only": false,
+      "databases": [
+        {
+          "name": "app_db",
+          "tables": [
+            {
+              "name": "users",
+              "columns": [
+                { "name": "id", "rights": ["select"] },
+                { "name": "name", "rights": ["select"] },
+                { "name": "email", "rights": ["select"] },
+                { "name": "phone", "rights": ["select"] }
+              ]
+            },
+            {
+              "name": "orders",
+              "columns": [
+                { "name": "id", "rights": ["select"] },
+                { "name": "user_id", "rights": ["select"] },
+                { "name": "email", "rights": ["select"] },
+                { "name": "total", "rights": ["select"] }
+              ]
+            },
+            {
+              "name": "user_contacts",
+              "view": {
+                "definition": "select `app_db`.`users`.`id` AS `id`,`app_db`.`users`.`email` AS `contact` from `app_db`.`users`"
+              },
+              "columns": [
+                { "name": "id", "rights": ["select"] },
+                { "name": "contact", "rights": ["select"] }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "connection": {
+      "id": "shop", "name": "shop", "environment": "prod", "host": "db.example.com",
+      "port": 3306, "user": "app_role", "tunnel": null, "available_to_agents": true
+    },
+    "catalog": {
+      "table_names": "case_sensitive",
+      "read_only": true,
+      "databases": [
+        {
+          "name": "other_db",
+          "tables": [
+            {
+              "name": "products",
+              "columns": [
+                { "name": "id", "rights": ["select"] },
+                { "name": "name", "rights": ["select"] },
+                { "name": "price", "rights": ["select"] }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

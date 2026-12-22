@@ -68,6 +68,9 @@ Checked on 2026-12-22 against the published sources of the named versions. Rows 
 | For a subquery in `FROM` or a CTE, merged or materialized, MySQL reports the real table but the column's **alias**: `SELECT id FROM (SELECT DISTINCT email AS id FROM users) t` looks like `users.id` | `sql/sql_tmp_table.cc` `create_tmp_field_from_field`; `sql/item.cc` `Item_field::set_field` | Metadata alone would leak. SQL analysis is the main source, metadata may only add a mask (Tasks 10, 11) |
 | For `UNION` and expressions MySQL reports no table; the column name it gives is the alias. For a view it reports the view, not the table under it | `sql/item.cc`, `init_make_field`, `Item_view_ref` | Views are analysed through their definition |
 | `information_schema.COLUMNS.PRIVILEGES` uses the session's active roles | `sql/item_strfunc.cc`, `sql_authorization.cc` `fill_effective_table_privileges` | After `SET ROLE ALL` it gives true rights per column, with no parsing of `SHOW GRANTS` for `SELECT`, `INSERT`, `UPDATE` |
+| MySQL changes an alias of a derived table: it drops a space at the start and reads backslash escapes, so `email AS ' id'` and `email AS 'i\d'` both give a column `id`. An inner query can use an alias of the outer `SELECT` list, but a real column of the same name wins | experiment | A name that is not plain ASCII letters, digits, `_` and `$` counts as unknown and can match anything (Task 10) |
+| `` `COUNT`(x) ``, `COUNT (x)` and `SUBSTRING (x, 1)` call a stored function. `CONCAT (x)` does not. Names may start with a digit: `1e5x` and `0x4g` are names for MySQL and a literal with an alias for the parser | experiment | Checked in the token stream (Task 7) |
+| A `WITH` name depends on case like a table name. Inside its own definition, without `RECURSIVE`, it means the real table | experiment | Names that differ only in case are refused (Task 7) |
 | Without `SHOW VIEW`, `information_schema.VIEWS.VIEW_DEFINITION` is an empty string, not `NULL` | experiment, `server_behaviour.rs` | An empty definition means "cannot be read" (Task 15) |
 | `SHOW GRANTS` without `USING` includes the active roles | `sql_authorization.cc` `mysql_show_grants` | Used only for `DELETE` and structure changes |
 | `mysql_async` 0.37 always asks for multi-statement support, but the server refuses several statements in a prepared one | `src/opts/mod.rs`; `sql/sql_prepare.cc` | Agent queries and plain reads always use the prepared protocol |
@@ -202,7 +205,7 @@ Result: an empty app window opens, tests can start their own MySQL, and the risk
 
 Result: `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` prints whether the statement is allowed for an agent, its tables, the chosen profile and what would be masked. The remembered structure comes from a sample JSON file.
 
-- [ ] **Task 7: Read allowlist**
+- [x] **Task 7: Read allowlist**
   - Files: `crates/domain/src/statement/{mod.rs,dialect.rs,parse.rs,tokens.rs,allowlist.rs,functions.rs,read.rs,error.rs}`, `crates/domain/examples/inspect.rs`, `crates/domain/tests/read_statement.rs`
   - Do:
     - `dialect.rs`: the MySQL dialect with `supports_multiline_comment_hints = false` and `preserve_type_id = true`.
@@ -217,7 +220,7 @@ Result: `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` print
   - Verify: `cargo test -p query-pass-domain --test read_statement`, then the `inspect` example
   - Logging: `DEBUG` with the refusal reason, never the SQL text, which can hold personal data
 
-- [ ] **Task 8: The user's statements**
+- [x] **Task 8: The user's statements**
   - Files: `crates/domain/src/statement/{kind.rs,split.rs,write.rs}`, `crates/domain/tests/{statement_kind.rs,statement_split.rs}`
   - Do: `kind.rs` sorts a statement into plain read, unproven read, inspection (`SHOW`, `DESCRIBE`, `EXPLAIN` without `ANALYZE`), change, unsupported (`BEGIN`, `COMMIT`, `ROLLBACK`, `USE`, `SET`, `LOCK TABLES`) or unreadable. It uses the same analysis as the allowlist but not `ReadStatement::parse`, because agents are refused things that are harmless in the user's hands: ordinary comments and system databases do not change the kind. An unproven read is one fully parsed query without `INTO`, a locking read or an executable comment, but with a function that is not on the list, an optimizer hint or a user variable; the kind carries the reason. Everything else that is not proven to be a read counts as a change. `write.rs` gives target tables, required right and warnings (no `WHERE`, `DROP`, `TRUNCATE`). `split.rs` finds the statement at a cursor position or takes the selection.
   - Result: `classify(sql)` and `statement_at(text, cursor, selection)`
@@ -226,7 +229,7 @@ Result: `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` print
   - Verify: `cargo test -p query-pass-domain --test statement_kind --test statement_split`
   - Logging: `DEBUG` with the kind and the warnings
 
-- [ ] **Task 9: Remembered structure and profile selection**
+- [x] **Task 9: Remembered structure and profile selection**
   - Files: `crates/domain/src/schema/{mod.rs,catalog.rs,resolve.rs}`, `crates/domain/src/profile/{mod.rs,connection.rs,rights.rs,select.rs}`, `crates/domain/tests/{resolve_tables.rs,select_profile.rs}`
   - Do: `Catalog` holds tables, views with their definition when readable, columns, rights per column, and `lower_case_table_names`. `Connection::new` refuses `Local` for any address other than `127.0.0.1`, `::1` or `localhost`, and for any connection with a tunnel. `resolve.rs`: all names without a database must be found in one database; several matching databases give a question, none gives "unknown table". `select.rs` returns one of: chosen, choose a database, nobody covers everything with a list of what each profile lacks, unknown table. Reads, unproven ones included, prefer a full match on a read-only server, then the order of the list. Changes skip read-only servers and take the first in the list. Partly readable tables are used only when no profile reads them fully. The decision also carries the database that names without one resolved to. The new table in a `CREATE TABLE` is not looked up: its database must be written or chosen, and the profile needs the right to create there.
   - Result: a pure function from statement, environment and catalogs to a decision. For agents it sees only switched-on connections
