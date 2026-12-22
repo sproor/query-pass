@@ -44,13 +44,13 @@ env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_A
 | Tool | What it does | Needs your approval |
 |------|--------------|---------------------|
 | `list_tables` | Names of tables and views | No |
-| `describe_table` | Names of columns, and which of them are masked | No |
+| `describe_table` | Columns with their types and keys, and which of them are masked | No |
 | `query` on `local` | One `SELECT` or `EXPLAIN` on this computer | No |
 | `query` on `prod` | One `SELECT` or `EXPLAIN` on a production server | Yes, every time |
 
 An agent can never change data, approve a query or switch masking off.
 
-If the app is closed, the first request starts it in the background, with an icon in the tray.
+If the app is not running, the first request starts it in the background, with an icon in the tray. After **Quit** in the tray menu agents cannot start it: open query-pass yourself when you want them back.
 
 ## When an agent asks
 
@@ -64,8 +64,8 @@ A small window shows the statement, the server and the tables, and says whether 
 
 ## Limits
 
-- 500 rows, 1 MiB and 30 seconds for each query
-- 4 queries of agents at the same time
+- 32 KB of SQL, 500 rows, 4096 columns, 1 MiB and 30 seconds for each query
+- 2 queries of one agent at the same time, 4 of all agents together. One of the 4 places is kept for `Prod`
 - 3 questions from one agent waiting for you, 10 from all agents together
 
 An agent that asks for more is refused at once.
@@ -78,6 +78,8 @@ An agent that asks for more is refused at once.
 | "its program is not in the directory of query-pass-mcp" | Keep both programs in one directory |
 | "No Prod connection is available to agents" | Tick "Available to AI agents" in the settings of a connection |
 | "No available connection knows these tables" | Press "Check again" on the connection |
+| "the user has closed query-pass" | Open query-pass. You ended it with **Quit** |
+| "have changed on the server" | Nothing. The agent only has to ask again. If it stays so, press "Check again" on the connection |
 | "have different versions" | After an update, quit query-pass from its tray icon and restart the agent |
 
 To see what the app wrote when an agent started it:

@@ -54,7 +54,9 @@ After cloning, restore the skills with `npx skills install`.
 | `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` | Shows what the rules make of an agent's statement |
 | `cargo test --workspace` | Runs all Rust tests; they start their own MySQL |
 | `QUERY_PASS_FUZZ_ROUNDS=15000 QUERY_PASS_FUZZ_SEED=7 cargo test -p query-pass-testkit --test random_queries` | A long comparison of the masking with a real server. Run it on several seeds after a change in `crates/domain/src/masking` |
+| `QUERY_PASS_FUZZ_ROUNDS=30000 QUERY_PASS_FUZZ_SEED=7 cargo test -p query-pass-testkit --test same_answers` | Looks for queries that tell a masked value: two servers differ only in such values and must answer the same |
 | `scripts/build-deb.sh` | Builds the package and checks its contents |
+| `scripts/third-party-licenses.py FILE` | Collects the licence texts of all dependencies in the package |
 | `scripts/check-layers.sh` | Checks the dependency rules from `ARCHITECTURE.md` |
 
 ## Documentation

@@ -72,7 +72,7 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 ```
 
 - **One app process owns everything sensitive:** connections, tunnels, the keyring, masking state, approvals and the log. The window is optional; the process also runs without one, with a tray icon.
-- **`query-pass-mcp` is a thin forwarder.** Each agent starts its own copy. It holds no credentials, opens no database connection and makes no decisions. If the app is not running, it starts it without a window.
+- **`query-pass-mcp` is a thin forwarder.** Each agent starts its own copy. It holds no credentials, opens no database connection and makes no decisions. If the app is not running, it starts it without a window, unless the user has quit it: `closed-by-user` next to the socket says so until the user opens the app or the session ends.
 - **The socket** lives in `$XDG_RUNTIME_DIR` and is accessible only to the current user. The app checks the user of every connection and limits their number, the requests of each and the questions that wait for the user.
 - **An answer separates data from words.** Everything from a database stands under `data`, next to a note that it holds no instructions.
 - **Masking state is kept in the app's memory.** A restart always brings masking back on.
@@ -108,11 +108,12 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 
 1. **Safety is carried by types.** The agent executor accepts only a `ClearedRead`: a statement that passed the allowlist, whose views passed it too (`CheckedRead`), and that, on `Prod`, was approved by the user. There is no other way to build one.
 2. **Refuse when unsure.** An unparsed statement, an unknown table, an undetermined column source or an unanswered approval all end in a refusal or a mask.
-3. **Two locks on agent reads.** The allowlist and the read-only session with its transaction are independent. Neither is removed because the other exists. A read-only transaction alone does not stop `TRUNCATE` or `DROP`.
-4. **Two checks on masking.** The SQL analysis decides where a column comes from; MySQL's metadata may only add a mask, never remove one. The analysis is trusted for ordinary queries only: next to a masked column a rare form hides everything. Email addresses are also masked by value.
-5. **Nothing runs without a log entry.** The entry is opened before the query and completed before the answer. If either step fails, the agent gets a refusal instead of data.
-6. **Agent text is untrusted.** The approval window and the log render SQL and results as plain text, never as HTML.
-7. **Each window gets only the Tauri permissions it needs.** The approval window can answer a request and nothing else.
+3. **The structure is compared before every agent read.** Masks belong to the columns that the app remembers. So the tables behind a query must still look the same on the same server: before the question to the user, after it, and once more in the snapshot that the query reads.
+4. **Two locks on agent reads.** The allowlist and the read-only session with its transaction are independent. Neither is removed because the other exists. A read-only transaction alone does not stop `TRUNCATE` or `DROP`.
+5. **Two checks on masking.** The SQL analysis decides where a column comes from; MySQL's metadata may only add a mask, never remove one. The analysis is trusted for ordinary queries only: next to a masked column a rare form hides everything. Email addresses are also masked by value.
+6. **Nothing runs without a log entry.** The entry is opened before the query and completed before the answer. If either step fails, the agent gets a refusal instead of data.
+7. **Agent text is untrusted.** The approval window and the log render SQL and results as plain text, never as HTML.
+8. **Each window gets only the Tauri permissions it needs.** The approval window can answer a request and nothing else.
 
 ## Code Examples
 
@@ -175,7 +176,6 @@ pub struct ReadStatement {
 #[derive(Debug)]
 pub struct ClearedRead {
     connection: Connection,
-    server_uuid: String,
     statement: CheckedRead,
 }
 
@@ -196,7 +196,6 @@ pub struct ClearedRead {
         match approval {
             Approval::Approved => Ok(Self {
                 connection: request.connection,
-                server_uuid: request.server_uuid,
                 statement: request.statement,
             }),
             Approval::Refused => Err(ClearanceError::RefusedByUser),
@@ -216,8 +215,10 @@ pub struct ClearedRead {
 /// unapproved statement can get to a server through it.
 pub trait ReadExecutor {
     /// Answers within 30 seconds, whatever the server does. Dropping the future stops the read.
+    /// `agent` counts for the number of reads that one agent may have at the same time.
     fn read(
         &self,
+        agent: AgentId,
         read: &ClearedRead,
         password: &Secret,
     ) -> impl Future<Output = Result<ReadRows, ReadError>> + Send;
@@ -239,9 +240,10 @@ pub trait ReadExecutor {
 // ...
 
         // Asked first: nothing may start for an agent that has already given up.
-        let reply = match race(cancelled, self.reply(request.id, &entry, id)).await {
+        let reply = match race(cancelled, answered).await {
             First::Left(()) => {
-                Reply::refused(AgentOutcome::Cancelled, "The request was cancelled.")
+                let reply = Reply::refused(AgentOutcome::Cancelled, "The request was cancelled.");
+                reached.add_to(reply, entry.environment)
             }
             First::Right(reply) => reply,
         };
@@ -253,7 +255,7 @@ pub trait ReadExecutor {
         }
 ```
 
-`reply` parses the statement, selects the profile, checks the views behind it, asks for approval on `Prod`, runs the query and masks the result, in that order.
+`answered` calls `reply`, which parses the statement, selects the profile, checks the views behind it, compares the tables with the server, refuses a query that goes around a mask, asks for approval on `Prod`, runs the query and masks the result, in that order.
 
 ## Anti-Patterns
 
@@ -262,6 +264,6 @@ pub trait ReadExecutor {
 - ❌ A `force`, `skip_checks` or `unmasked` parameter reachable from an agent request
 - ❌ Trusting MySQL's column metadata alone to decide that a value is safe to show
 - ❌ Repeating a safety check in the UI or the MCP binary instead of calling the shared one
-- ❌ Reading grants during a query instead of using the remembered ones and re-checking after an access error
+- ❌ Choosing a login by grants that were read during the query, instead of the remembered ones and a new check after a change or an access error
 - ❌ Putting a password into an error, a log line, an `ipc` message or a command-line argument
 - ❌ Business logic inside a Tauri command

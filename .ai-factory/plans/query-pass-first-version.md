@@ -535,7 +535,7 @@ Only a person at a real desktop can do these. No AI session looks at real data. 
 
 ## Known Limits of the First Version
 
-- Email addresses inside JSON documents and free text are masked, together with everything that touches them. Names, phones and everything else in such texts are not, unless the column's own name matches a rule. An address that was changed first, for example by `REVERSE` or `HEX`, is not recognised in a column that no rule matches.
+- Email addresses inside JSON documents and free text are masked, together with everything that touches them. Names, phones and everything else in such texts are not, unless the column's own name matches a rule. An address that was changed or cut first, for example by `REVERSE`, `HEX`, `LEFT(body, 40)` or `SUBSTRING_INDEX(x, '@', 1)`, is not recognised in a column that no rule matches.
 - A link that holds an address is hidden as a whole, and so is `root@localhost`.
 - For most errors an agent gets only the code and a general reason, also when the text would have been harmless.
 - Two findings of the second attack are closed in part, as agreed: ordinary correlated subqueries are shown, but `WITH orders AS (SELECT ... FROM app_db.orders)`, short names from an outer query and joins of more than two tables with `RIGHT JOIN` hide everything but literals and `COUNT` next to a masked column.
@@ -547,10 +547,17 @@ Only a person at a real desktop can do these. No AI session looks at real data. 
 - If the app is killed with `SIGKILL`, an open `ssh` tunnel can stay behind until its connection ends. All other ways to end the app close it.
 - The package holds a library of the Tauri bundler for sound and video that the app never loads.
 - Every program of the same user can write to the socket and give itself any name. It gets no more than an agent: masked answers, and a question to the user for `Prod`.
-- After a refusal the same text is refused for 10 minutes without a window, whichever agent sends it. A statement that differs in anything but the spaces around it is a new question, so an agent can still ask again in other words. The texts tell it to stop, and Claude Code and Codex did. "Quit" in the tray ends it.
+- After a refusal the same text is refused for 10 minutes without a window, whichever agent sends it. A statement that differs in anything but the spaces around it is a new question, so an agent can still ask again in other words. The texts tell it to stop, and Claude Code and Codex did. "Quit" in the tray ends it, and the agent cannot start the app again.
 - Text in a database can try to give orders to an agent. Every answer says that it is data. A model can still fall for it, and then the rules, the approval and the masking hold as always.
 - Letters that look like Latin ones are marked in the approval window, but the user has to notice the mark.
-- Views are checked against the remembered structure. If somebody changes a view on the server after the last check, an agent's query runs the new one; the read-only session still stops changes.
+- An agent can guess: compare a masked column with literals of its own and learn from the rows whether that is true. `docs/security.md` says so.
+- A query that needs a part of a masked value in a condition, a group or an order is refused, also when it is harmless, for example the domains of all addresses.
+- Default rules find columns by their names. `laravel` keeps session tokens in `sessions.id`, which no rule can find.
+- `Prod` behind a load balancer: if every connection can reach another server, `server_uuid` changes and agents get refusals after an approval.
+- A connection that the user deletes or closes for agents while a query of an agent runs still delivers the rows of that query.
+- A program of the same user can hold all 32 places on the socket without sending anything, and then no agent gets in.
+- Passwords are left out of the history when they stand behind `IDENTIFIED`, `PASSWORD` or a column with such a name. A password that is only a value, as in `INSERT INTO users VALUES (1, 'x')`, stays.
+- Some dependencies come without the text of their licence. The file in the package names them.
 - The other one: `EXPLAIN` of a view can choose a login without rights on the tables under the view. The server then refuses it.
 - The editor has no transactions across several statements.
 - Tunnels need a key that works without typing a passphrase into `ssh` itself; the desktop key agent is fine.

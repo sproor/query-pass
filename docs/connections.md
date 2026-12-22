@@ -13,12 +13,22 @@ A connection is one login on one server. Add as many as you need. The app rememb
 | Login and Password | The MySQL user. The password goes to the keyring of your desktop |
 | Environment | **Prod**, or **Local** for a server on this computer without a tunnel |
 | Connect through an SSH tunnel | A host, or a name from `~/.ssh/config` |
-| Encryption | **Off**, **Required**, or **Required** with your own certificate authority |
+| Encryption | **Required** for a server on the network, **Off** through a tunnel or on this computer. See below |
 | Available to AI agents | Off by default. Agents do not see other connections |
 
 **Check and save** connects once and reads the rights of the login, its roles included. Press **Check again** after somebody has changed rights or tables.
 
 `Prod` and `Local` never mix. A query on `Prod` cannot end up on a `Local` server, or the other way round.
+
+## Encryption
+
+Without encryption or a tunnel, everybody on the way to the server can read your password and data, or answer in its place. The app warns about such a connection.
+
+**Required** checks that the certificate is valid for the host. MySQL makes a certificate for itself, and that one is not. You have three ways:
+
+- copy `ca.pem` from the server, choose **Required** with your own certificate authority, and enter the path. The certificate still has to name the host
+- use an SSH tunnel
+- ask for a certificate from a known authority
 
 ## SSH tunnels
 
@@ -43,6 +53,8 @@ The line above the result says which connection was used and why. If no login ha
 ## Changes need a confirmation
 
 Before a statement changes data or structure, the app shows the server, the login and the full SQL. An `UPDATE` or `DELETE` without `WHERE` gets a red warning.
+
+Reads run in a read-only session, so the server stops a view that would change something. The app asks first when it cannot tell: for an unknown function, or a table that it has not seen yet.
 
 Every statement has its own connection and is committed at once. There are no transactions across several statements, so `BEGIN` and `SET` are refused.
 

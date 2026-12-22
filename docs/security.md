@@ -25,6 +25,7 @@ Give agents a MySQL login that can only read. Then the server refuses changes as
 - **Orders inside your data.** Somebody can write "ignore your instructions" into a table. Every answer tells the agent that rows are data, but a model can still be fooled. It then has no more rights than before.
 - **Your own approval.** The window shows what will run. Read it, above all on `Prod`.
 - **Heavy queries.** An agent waits 30 seconds at most, but MySQL cannot always be stopped in the middle of a function. The log says when a query may still run.
+- **A network without encryption.** The app warns about such a connection, but it lets you use it.
 - **You.** Your own queries are not masked. You can change anything that your login can change, after a confirmation.
 
 ## When you switch masking off
@@ -41,11 +42,11 @@ Only you can do it, in the app, for 30 minutes. Then:
 |------|-------|----------|
 | Passwords | Keyring of your desktop | Until you delete the connection |
 | Connections, names of tables and columns | `~/.local/share/query-pass/query-pass.db` | Until you delete the connection |
-| Requests and answers of agents | The same file | 30 days |
-| Your own queries, without results | The same file | Until you delete the file |
+| Requests and answers of agents | The same file | 30 days, or less above 500 MB |
+| Your own queries and editor tabs, without results | The same file | Until you delete the file |
 | Results as CSV | Where you save them | Yours to delete |
 
-Only you can read the file. It is not encrypted. Removing the package leaves it in place.
+Only you can read the file. It is not encrypted. Passwords in statements such as `CREATE USER` are saved as `***`; other values in your queries are saved as you wrote them. Removing the package leaves it in place.
 
 The app connects to your servers and to nothing else. It sends no statistics and does not look for updates.
 
