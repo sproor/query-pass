@@ -32,7 +32,8 @@
         "recommends": ["gnome-keyring | org.freedesktop.secrets"],
         "files": {
           "/usr/bin/query-pass-mcp": "../target/release/query-pass-mcp",
-          "/usr/share/doc/query-pass/copyright": "../LICENSE"
+          "/usr/share/doc/query-pass/copyright": "../LICENSE",
+          "/usr/share/doc/query-pass/THIRD-PARTY-LICENSES": "../target/THIRD-PARTY-LICENSES"
         }
       }
     }

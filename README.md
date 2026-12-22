@@ -67,4 +67,5 @@ scripts/try-app.sh
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The package holds the licences of the software that it is built with, in
+`/usr/share/doc/query-pass/THIRD-PARTY-LICENSES`.

@@ -14,6 +14,8 @@ deb=target/release/bundle/deb/query-pass_${version}_amd64.deb
 rm -f "$deb"
 
 [[ -d ui/node_modules ]] || npm --prefix ui ci
+mkdir -p target
+scripts/third-party-licenses.py target/THIRD-PARTY-LICENSES
 # Without this the programs hold the paths of the computer that built them.
 export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/build/query-pass"
 cargo build --release --locked -p query-pass-mcp
@@ -30,6 +32,7 @@ expected="usr/bin/query-pass
 usr/bin/query-pass-mcp
 usr/lib/query-pass/gstreamer-1.0/libgsttauriasset.so
 usr/share/applications/query-pass.desktop
+usr/share/doc/query-pass/THIRD-PARTY-LICENSES
 usr/share/doc/query-pass/copyright
 usr/share/icons/hicolor/128x128/apps/query-pass.png
 usr/share/icons/hicolor/256x256@2/apps/query-pass.png
@@ -38,6 +41,15 @@ usr/share/icons/hicolor/512x512/apps/query-pass.png"
 found=$(cd "$unpacked" && find . -type f -printf '%P\n' | LC_ALL=C sort)
 [[ $found == "$expected" ]] || fail "unexpected files:
 $(diff <(echo "$expected") <(echo "$found"))"
+
+licences=$unpacked/usr/share/doc/query-pass/THIRD-PARTY-LICENSES
+# One of each kind: a crate, a package of the frontend, the library of Rust itself.
+for name in mysql_async vue/reactivity "Rust standard library"; do
+    grep --quiet "^- .*$name" "$licences" || fail "the licences do not name $name"
+done
+if grep --quiet --fixed-strings "$HOME" "$licences"; then
+    fail "the licences hold a path of this computer"
+fi
 
 for program in query-pass query-pass-mcp; do
     file=$unpacked/usr/bin/$program
