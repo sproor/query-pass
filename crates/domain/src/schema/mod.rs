@@ -3,5 +3,5 @@
 mod catalog;
 mod resolve;
 
-pub use catalog::{Catalog, Column, Database, Table, TableNames, View};
+pub use catalog::{Catalog, Column, Database, ServerInfo, Table, TableNames, View};
 pub use resolve::{Resolved, resolve};

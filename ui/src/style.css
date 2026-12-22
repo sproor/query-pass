@@ -1,0 +1,103 @@
+:root {
+  color-scheme: light dark;
+  --text: light-dark(#1c2329, #e4e8eb);
+  --muted: light-dark(#5a6670, #9aa5ae);
+  --page: light-dark(#f4f6f7, #16191c);
+  --panel: light-dark(#ffffff, #1f2427);
+  --line: light-dark(#d5dbe0, #353c42);
+  --accent: light-dark(#1f6fa8, #64b0e4);
+  --on-accent: light-dark(#ffffff, #0d1a23);
+  --danger: light-dark(#b3261e, #f2867e);
+  --good: light-dark(#23703f, #74cf94);
+  --prod: light-dark(#9a4a00, #f0a95c);
+  font: 14px/1.45 system-ui, sans-serif;
+  color: var(--text);
+  background: var(--page);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+h1,
+h2 {
+  margin: 0;
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: 20px;
+}
+
+h2 {
+  font-size: 16px;
+}
+
+p {
+  margin: 0;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+button.danger {
+  color: var(--danger);
+}
+
+input,
+select {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+input[type='checkbox'] {
+  width: auto;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.error {
+  color: var(--danger);
+}

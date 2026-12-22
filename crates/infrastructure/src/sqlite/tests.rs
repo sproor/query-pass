@@ -3,7 +3,7 @@ use query_pass_domain::{
     masking::Rules,
     ports::{CatalogStore, ConnectionStore, HistoryStore, SettingsStore},
     profile::{Connection as Server, ConnectionSettings, Environment, ProfileId, Tls},
-    schema::{Catalog, Column, Database, Table, TableNames, View},
+    schema::{Catalog, Column, Database, ServerInfo, Table, TableNames, View},
     statement::Right,
 };
 use tempfile::TempDir;
@@ -35,6 +35,7 @@ fn catalog() -> Catalog {
     Catalog {
         table_names: TableNames::CaseInsensitive,
         read_only: true,
+        server: ServerInfo::default(),
         databases: vec![Database {
             name: "app_db".to_owned(),
             rights: [Right::Create].into(),
@@ -121,6 +122,9 @@ async fn the_structure_belongs_to_its_connection() {
     storage.save_connection(&connection("a")).await.unwrap();
     assert_eq!(storage.catalog(&id).await.unwrap(), Some(catalog()));
 
+    storage.forget_catalog(&id).await.unwrap();
+    assert_eq!(storage.catalog(&id).await.unwrap(), None);
+    storage.save_catalog(&id, &catalog()).await.unwrap();
     storage.delete_connection(&id).await.unwrap();
     storage.save_connection(&connection("a")).await.unwrap();
     assert_eq!(storage.catalog(&id).await.unwrap(), None);

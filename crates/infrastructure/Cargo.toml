@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 keyring.workspace = true
+mysql_async.workspace = true
 query-pass-domain.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -21,5 +22,6 @@ tokio = { workspace = true, features = ["macros", "net", "process", "rt", "sync"
 tracing.workspace = true
 
 [dev-dependencies]
+query-pass-testkit.workspace = true
 tempfile = "3.27"
 tokio = { workspace = true, features = ["rt-multi-thread"] }

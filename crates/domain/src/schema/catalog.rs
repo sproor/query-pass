@@ -10,7 +10,18 @@ pub struct Catalog {
     pub table_names: TableNames,
     /// The server refuses changes from everybody.
     pub read_only: bool,
+    #[serde(default)]
+    pub server: ServerInfo,
     pub databases: Vec<Database>,
+}
+
+/// What tells one server from another.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    pub version: String,
+    pub hostname: String,
+    /// Different for every server, also when one is a copy of the other.
+    pub uuid: String,
 }
 
 /// How the server compares names of databases, tables and table aliases

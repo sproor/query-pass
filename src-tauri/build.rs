@@ -1,3 +1,15 @@
-fn main() {
-    tauri_build::build();
+/// Commands of the app. Listed here, each of them needs a permission in `capabilities/` for every
+/// window that may call it.
+const COMMANDS: &[&str] = &[
+    "list_connections",
+    "save_connection",
+    "check_connection",
+    "delete_connection",
+    "reorder_connections",
+];
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let manifest = tauri_build::AppManifest::new().commands(COMMANDS);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
+    Ok(())
 }

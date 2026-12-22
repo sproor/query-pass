@@ -156,7 +156,7 @@ Result: an empty app window opens, tests can start their own MySQL, and the risk
 
 - [x] **Task 2: Disposable MySQL for tests**
   - Files: `crates/testkit/src/{lib.rs,server.rs,fixtures.rs}`, `crates/testkit/fixtures/schema.sql`, `crates/testkit/fixtures/users.sql`, `crates/testkit/examples/serve.rs`
-  - Do: start `/usr/sbin/mysqld` as the current user with `--no-defaults`, a data directory in `/tmp/query-pass-test-<random>/`, a free port on `127.0.0.1`, its own socket, `--mysqlx=OFF`, `--skip-log-bin`. Prepare the data directory once with `--initialize-insecure` and copy it for each test run without `auto.cnf`, so each server gets its own `server_uuid`. On drop, stop the server with `mysqladmin --no-defaults --socket=<its socket> -u root shutdown`, wait for the process with a time limit, and only then delete the directory; if the process does not end, keep the directory and fail with its path. Do not rely on signals. When a run starts, it stops servers left by a crashed run in the same way: a `/tmp/query-pass-test-*` directory whose owner process is gone. `cargo run -p query-pass-testkit --example serve` starts the normal and the read-only server with the fixtures, prints the ports and invented logins, and stops both on Ctrl-C. Fixtures: `app_db` and `other_db` with a table of the same name, personal-data columns, a view with a renamed email column, a login with direct rights, a login with rights only through `app_role` that is not active by default, a login with rights to part of the columns. A second server runs with `super_read_only=ON`.
+  - Do: start `/usr/sbin/mysqld` as the current user with `--no-defaults`, a data directory in `/tmp/query-pass-test-<random>/`, a free port on `127.0.0.1`, its own socket, `--mysqlx=OFF`, `--skip-log-bin`. Prepare the data directory once with `--initialize-insecure` and copy it for each test run without `auto.cnf`, so each server gets its own `server_uuid`. On drop, stop the server with `mysqladmin --no-defaults --socket=<its socket> -u root shutdown`, wait for the process with a time limit, and only then delete the directory; if the process does not end, keep the directory and fail with its path. Do not rely on signals. When a run starts, it stops servers left by a crashed run in the same way: a `/tmp/query-pass-test-*` directory whose owner process is gone. Such a server gets 5 seconds and is then left alone with a warning, because one with a stuck query never ends, and `mysqladmin` by itself waits an hour (`--shutdown-timeout`). `cargo run -p query-pass-testkit --example serve` starts the normal and the read-only server with the fixtures, prints the ports and invented logins, and stops both on Ctrl-C. Fixtures: `app_db` and `other_db` with a table of the same name, personal-data columns, a view with a renamed email column, a login with direct rights, a login with rights only through `app_role` that is not active by default, a login with rights to part of the columns. A second server runs with `super_read_only=ON`.
   - Result: `testkit::MySql::start()` returns host, port and logins
   - Depends on: 1
   - Tests: the server refuses to start on port 3306 or with a data directory outside `/tmp/query-pass-test-`; two servers run at once and have different `server_uuid` values; the process and the directory are gone after drop; a server left by a killed run is stopped by the next one
@@ -281,38 +281,38 @@ Result: the user adds a connection in the app and sees which tables it can read 
   - Do: `keyring` 4.2 with its default Secret Service store, called on a blocking thread. A `Secret` type whose `Debug` prints `***`. Saving a connection writes the password first; if the settings then fail, the password is removed. A locked or missing keyring gives its own error.
   - Result: `SecretStore` with get, set, delete
   - Depends on: 12
-  - Tests: an in-memory store for use cases; `Debug` and `Display` never show the value; order and rollback on failure
+  - Tests: `Debug` never shows the value, and there is no `Display`; errors of the keyring, some of which hold the password, never show it. The in-memory store, the order and the rollback on failure are in the tests of Task 16
   - Verify: `cargo test -p query-pass-infrastructure keyring`; a manual test marked `#[ignore]` writes, reads and deletes a sample entry in the real keyring
   - Logging: `DEBUG` with the operation and the connection id only
 
 - [x] **Task 14: SSH tunnels**
   - Files: `crates/domain/src/ports/tunnel.rs`, `crates/infrastructure/src/ssh/{mod.rs,command.rs,tunnel.rs,manager.rs}`, `crates/infrastructure/tests/fake_ssh.sh`
-  - Do: run the system `ssh` with `-N -L 127.0.0.1:<free port>:<host>:<port>`, `BatchMode=yes`, `ExitOnForwardFailure=yes`, `ConnectTimeout=10`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `ControlMaster=no`, `ControlPath=none`. Host key checking is never changed. The tunnel target can be a name from `~/.ssh/config`. Up to 5 attempts with a new port if it is taken. One tunnel per connection, opened on first use, closed after 10 idle minutes and on exit. When `ssh` ends, the next query opens a new one. An unknown host key gives an error with the `ssh` command the user should run once.
+  - Do: run the system `ssh` with `-N -L 127.0.0.1:<free port>:<host>:<port>`, `BatchMode=yes`, `ExitOnForwardFailure=yes`, `ConnectTimeout=10`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `ControlMaster=no`, `ControlPath=none`. Host key checking is never changed. The tunnel target can be a name from `~/.ssh/config`. Up to 5 attempts with a new port if it is taken. A tunnel counts as open only when this very `ssh` process listens on the port; a successful connection does not prove it, because another program could have taken the port and would get the password. One tunnel per connection, opened on first use, closed after 10 idle minutes and on exit. When `ssh` ends, the next query opens a new one. An unknown host key gives an error with the `ssh` command the user should run once.
   - Result: `Tunnels::address_for(connection)` returns a working local address or a clear reason
   - Depends on: 12
   - Tests: exact arguments, with no password in them; with a fake `ssh` script: taken port, early exit, slow start, death in the middle, unknown host key; two queries at once share one tunnel
   - Verify: `cargo test -p query-pass-infrastructure ssh`; a real tunnel is checked by the user at the end
   - Logging: `INFO` on open and close, `WARN` on loss, with the connection id and without the address
 
-- [ ] **Task 15: MySQL sessions and the rights check**
+- [x] **Task 15: MySQL sessions and the rights check**
   - Files: `crates/domain/src/ports/rights_reader.rs`, `crates/infrastructure/src/mysql/{mod.rs,session.rs,rights.rs,tls.rs}`, `crates/infrastructure/tests/mysql_rights.rs`
   - Do:
     - `session.rs`: a new connection for each use, with `prefer_socket(false)`: otherwise the driver may move to another server on this computer. In order: `SET ROLE ALL`, remove `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, `PIPES_AS_CONCAT`, `IGNORE_SPACE`, `HIGH_NOT_PRECEDENCE` and `ANSI` from `sql_mode`, read the mode back and stop if one is still there, then `USE` the resolved database if there is one. The database is never given at connect time, because rights from an inactive role are refused there.
     - `rights.rs`: read `information_schema.COLUMNS` with `PRIVILEGES`, `TABLES`, `VIEWS`, then `SHOW GRANTS` for `DELETE` and structure rights. A grant that cannot be parsed means "unknown", and automatic selection does not use it. Also remember the version, `read_only`, `super_read_only`, `innodb_read_only`, `lower_case_table_names`, `hostname` and `server_uuid`.
     - For `Local`, the server's `hostname` must match this computer, otherwise the connection is refused with an explanation about tunnels.
-    - `tls.rs`: off, required, or required with a CA file.
+    - `tls.rs`: off, required, or required with a CA file. The certificate must be valid for the host from the settings, also through a tunnel, so the certificates that MySQL makes for itself are not accepted.
   - Result: `RightsReader::read(connection) -> Catalog`
   - Depends on: 2, 9, 13, 14
   - Tests, on the disposable server: rights through an inactive role are found; a login with rights to part of the columns; the read-only server is recognised; a server started with `ANSI_QUOTES` is cleaned; a wrong password gives a clear error without the password; a changed `hostname` blocks `Local`; a connection by address stays on TCP: `information_schema.PROCESSLIST.HOST` for `CONNECTION_ID()` contains a port; a name without a database works for the login with rights only through `app_role`
   - Verify: `cargo test -p query-pass-infrastructure --test mysql_rights`
   - Logging: `INFO` with counts of databases and tables and the time taken, `WARN` for an unparsed grant without its text
 
-- [ ] **Task 16: Connections in the app**
+- [x] **Task 16: Connections in the app**
   - Files: `crates/application/src/connections/{mod.rs,save.rs,check.rs,reorder.rs}`, `src-tauri/src/{composition.rs,commands/connections.rs}`, `src-tauri/capabilities/main.json`, `ui/src/views/ConnectionsView.vue`, `ui/src/components/{ConnectionForm.vue,RightsTable.vue}`, `ui/src/api/connections.ts`
   - Do: add, edit, delete, reorder, check again. Fields: name, environment, host, port, login, password, TLS, tunnel, "available to agents" (off). The form offers `Local` only when the address allows it, but the decision is made in Rust. The result shows readable and changeable tables, views whose definition cannot be read, and whether the server is read-only. Declare the command list in `src-tauri/build.rs` with `AppManifest::commands`, so each window needs explicit permission for each command.
   - Result: the first useful version of the app
   - Depends on: 12, 13, 14, 15
-  - Tests: use cases with in-memory stores: nothing is saved when the check fails unless the user asks to save anyway; deleting removes the password; form tests in Vitest; the password never comes back to the UI
+  - Tests: use cases with in-memory stores: nothing is saved when the check fails unless the user asks to save anyway; deleting removes the password; form tests in Vitest; the password never comes back to the UI; `src-tauri/tests/password_leaks.rs` saves a connection through a tunnel and looks for the password in the local storage, the log, the arguments and variables of processes and the answers to the window
   - Verify: `npm --prefix ui run tauri dev`, add the disposable server (`--example serve`, Task 2)
   - Logging: `INFO` for each action with the connection id
 <!-- Commit checkpoints: after 14, after 16 -->

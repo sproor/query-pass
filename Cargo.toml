@@ -17,7 +17,7 @@ query-pass-ipc = { path = "crates/ipc" }
 query-pass-testkit = { path = "crates/testkit" }
 
 keyring = "4.2"
-mysql_async = "0.37"
+mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-ring"] }
 rmcp = "3.16"
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }

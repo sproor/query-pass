@@ -9,6 +9,7 @@
     "tauri": "TAURI_APP_PATH=../src-tauri tauri"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
     "vue": "^3.5.48"
   },
   "devDependencies": {

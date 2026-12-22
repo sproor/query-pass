@@ -1,0 +1,153 @@
+use std::time::Duration;
+
+use mysql_async::{Conn, DriverError, Error, IoError, OptsBuilder, prelude::Queryable};
+use query_pass_domain::{
+    ports::{Address, ConnectError, Tunnels},
+    profile::{Connection, Environment, Secret},
+};
+use tokio::time::timeout;
+
+use super::{MySql, tls};
+
+const CONNECT_LIMIT: Duration = Duration::from_secs(15);
+const ACCESS_DENIED: u16 = 1045;
+/// With these modes the server reads quotes, names or operators differently than the parser that
+/// has checked the statement.
+const REFUSED_MODES: [&str; 6] = [
+    "ANSI",
+    "ANSI_QUOTES",
+    "HIGH_NOT_PRECEDENCE",
+    "IGNORE_SPACE",
+    "NO_BACKSLASH_ESCAPES",
+    "PIPES_AS_CONCAT",
+];
+
+/// A prepared connection. The tunnel stays open as long as it exists.
+#[derive(Debug)]
+pub struct Session {
+    pub conn: Conn,
+    _address: Address,
+}
+
+impl Session {
+    pub async fn close(self) {
+        // The work is done, and the server closes its side in any case.
+        if let Err(error) = self.conn.disconnect().await {
+            let error = connect_error(&error);
+            tracing::debug!(%error, "connection was not closed cleanly");
+        }
+    }
+}
+
+impl<T: Tunnels + Sync> MySql<T> {
+    /// Connects, activates the roles and cleans the SQL mode. `database` is the one that names
+    /// without a database belong to.
+    pub async fn open(
+        &self,
+        connection: &Connection,
+        password: &Secret,
+        database: Option<&str>,
+    ) -> Result<Session, ConnectError> {
+        let address = self.tunnels.address_for(connection).await?;
+        let opening = async {
+            let settings = connection.settings();
+            let options = OptsBuilder::default()
+                .ip_or_hostname(address.host.clone())
+                .tcp_port(address.port)
+                .user(Some(settings.user.clone()))
+                .pass(Some(password.reveal()))
+                .ssl_opts(tls::options(settings))
+                // Otherwise the driver asks the server for its socket and moves to a server with
+                // that socket on this computer. Through a tunnel that is another server.
+                .prefer_socket(false);
+            let mut conn = Conn::new(options).await.map_err(|e| connect_error(&e))?;
+            if connection.environment() == Environment::Local {
+                self.refuse_other_computer(&mut conn).await?;
+            }
+            prepare(&mut conn, database).await?;
+            Ok::<Conn, ConnectError>(conn)
+        };
+        let conn = timeout(CONNECT_LIMIT, opening)
+            .await
+            .map_err(|_| ConnectError::TooSlow)??;
+        Ok(Session {
+            conn,
+            _address: address,
+        })
+    }
+
+    async fn refuse_other_computer(&self, conn: &mut Conn) -> Result<(), ConnectError> {
+        let server: Option<String> = query(conn, "SELECT @@hostname").await?.pop();
+        let server = server.unwrap_or_default();
+        if self.hostname.is_empty() || !server.eq_ignore_ascii_case(&self.hostname) {
+            return Err(ConnectError::OtherComputer { server });
+        }
+        Ok(())
+    }
+}
+
+async fn prepare(conn: &mut Conn, database: Option<&str>) -> Result<(), ConnectError> {
+    execute(conn, "SET ROLE ALL").await?;
+
+    let read = "SELECT @@SESSION.sql_mode";
+    let current: String = query(conn, read).await?.pop().unwrap_or_default();
+    let is_refused = |mode: &&str| REFUSED_MODES.contains(mode);
+    let kept: Vec<_> = current
+        .split(',')
+        .filter(|mode| !is_refused(mode))
+        .collect();
+    conn.exec_drop("SET SESSION sql_mode = ?", (kept.join(","),))
+        .await
+        .map_err(|error| connect_error(&error))?;
+    let current: String = query(conn, read).await?.pop().unwrap_or_default();
+    if let Some(mode) = current.split(',').find(is_refused) {
+        return Err(ConnectError::SqlMode(mode.to_owned()));
+    }
+
+    // Not at connect time: rights from a role that is not active yet would be missing.
+    if let Some(database) = database {
+        let name = database.replace('`', "``");
+        execute(conn, &format!("USE `{name}`")).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn execute(conn: &mut Conn, sql: &str) -> Result<(), ConnectError> {
+    let done = conn.query_drop(sql).await;
+    done.map_err(|error| connect_error(&error))
+}
+
+pub(super) async fn query<R>(conn: &mut Conn, sql: &str) -> Result<Vec<R>, ConnectError>
+where
+    R: mysql_async::prelude::FromRow + Send + 'static,
+{
+    let rows = conn.query(sql).await;
+    rows.map_err(|error| connect_error(&error))
+}
+
+/// Keeps only texts that are known to be harmless. Some errors of the driver hold rows.
+fn connect_error(error: &Error) -> ConnectError {
+    match error {
+        Error::Server(error) if error.code == ACCESS_DENIED => ConnectError::AccessDenied,
+        Error::Server(error) => ConnectError::Server {
+            code: error.code,
+            message: error.message.clone(),
+        },
+        Error::Driver(DriverError::NoClientSslFlagFromServer) => ConnectError::NoTls,
+        Error::Driver(DriverError::ConnectionClosed) => {
+            ConnectError::Lost("the server closed it".to_owned())
+        }
+        Error::Driver(_) => ConnectError::Lost("unexpected answer of the server".to_owned()),
+        Error::Io(IoError::Tls(error)) => ConnectError::Tls(error.to_string()),
+        // A failed handshake arrives as an error of the connection too.
+        Error::Io(IoError::Io(error)) => {
+            let text = error.to_string();
+            if text.contains("certificate") {
+                ConnectError::Tls(text)
+            } else {
+                ConnectError::Unreachable(text)
+            }
+        }
+        Error::Other(_) | Error::Url(_) => ConnectError::Lost("unexpected error".to_owned()),
+    }
+}

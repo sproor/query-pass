@@ -21,6 +21,8 @@ const DIR_PREFIX: &str = "/tmp/query-pass-test-";
 const DEFAULT_PORT: u16 = 3306;
 const START_LIMIT: Duration = Duration::from_secs(60);
 const STOP_LIMIT: Duration = Duration::from_secs(60);
+/// Servers of other runs only get a chance to stop. One that hangs must not hold up this run.
+const ABANDONED_STOP_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, thiserror::Error)]
@@ -79,7 +81,7 @@ impl MySql {
         let server = match started {
             Ok(server) => server,
             Err(error) => {
-                stop_and_delete(&dir)?;
+                stop_and_delete(&dir, STOP_LIMIT)?;
                 return Err(error);
             }
         };
@@ -177,7 +179,7 @@ impl MySql {
         let Some(mut running) = self.running.take() else {
             return Ok(());
         };
-        stop_and_delete(&running.dir)?;
+        stop_and_delete(&running.dir, STOP_LIMIT)?;
         running.process.wait().context("cannot wait for mysqld")?;
         Ok(())
     }
@@ -349,15 +351,16 @@ fn prepare_template(dir: &Path, template: &Path) -> Result<(), TestkitError> {
 ///
 /// The order matters: `mysqld` without its directory writes errors to its log without end.
 /// Signals are not used, because AppArmor may refuse them.
-fn stop_and_delete(dir: &Path) -> Result<(), TestkitError> {
-    let deadline = Instant::now() + STOP_LIMIT;
+fn stop_and_delete(dir: &Path, limit: Duration) -> Result<(), TestkitError> {
+    let deadline = Instant::now() + limit;
     while server_is_running(dir)? {
         if Instant::now() > deadline {
             return Err(TestkitError::NotStopped(dir.to_owned()));
         }
         // Fails while the server is still starting or already stopping. The loop tries again.
+        // By itself it would wait for the end of the server for an hour.
         client("mysqladmin", dir)
-            .arg("shutdown")
+            .args(["--connect-timeout=1", "--shutdown-timeout=1", "shutdown"])
             .output()
             .context("cannot run mysqladmin")?;
         sleep(POLL);
@@ -406,7 +409,9 @@ fn stop_abandoned_servers() -> Result<(), TestkitError> {
             continue;
         }
         tracing::debug!(dir = %dir.display(), "stopping a server of an earlier run");
-        stop_and_delete(&dir)?;
+        if let Err(error) = stop_and_delete(&dir, ABANDONED_STOP_LIMIT) {
+            tracing::warn!(%error, "a server of an earlier run was not stopped");
+        }
     }
     Ok(())
 }

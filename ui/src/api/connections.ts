@@ -1,0 +1,79 @@
+import { invoke } from '@tauri-apps/api/core'
+
+export type Environment = 'prod' | 'local'
+
+export type Tls = { mode: 'off' } | { mode: 'required' } | { mode: 'requiredWithCa'; caFile: string }
+
+/** What the form holds, except the password. */
+export interface ConnectionSettings {
+  /** Empty for a new connection. */
+  id: string
+  name: string
+  environment: Environment
+  host: string
+  port: number
+  user: string
+  tunnel: string | null
+  tls: Tls
+  availableToAgents: boolean
+}
+
+export type Access = 'no' | 'partly' | 'yes'
+
+export interface TableRights {
+  database: string
+  name: string
+  isView: boolean
+  definitionIsHidden: boolean
+  read: Access
+  change: Access
+}
+
+export interface Rights {
+  serverVersion: string
+  serverIsReadOnly: boolean
+  tables: TableRights[]
+}
+
+export interface Connection {
+  settings: ConnectionSettings
+  /** `null` if the server was never reached. */
+  rights: Rights | null
+}
+
+export interface CommandError {
+  kind: 'checkFailed' | 'other'
+  message: string
+}
+
+export function toCommandError(error: unknown): CommandError {
+  if (typeof error === 'object' && error !== null && 'message' in error && 'kind' in error) {
+    return error as CommandError
+  }
+  return { kind: 'other', message: String(error) }
+}
+
+export function listConnections(): Promise<Connection[]> {
+  return invoke('list_connections')
+}
+
+/** Without a password the saved one is kept. */
+export function saveConnection(
+  settings: ConnectionSettings,
+  password: string | null,
+  withoutCheck: boolean,
+): Promise<void> {
+  return invoke('save_connection', { settings, password, withoutCheck })
+}
+
+export function checkConnection(id: string): Promise<Rights> {
+  return invoke('check_connection', { id })
+}
+
+export function deleteConnection(id: string): Promise<void> {
+  return invoke('delete_connection', { id })
+}
+
+export function reorderConnections(order: string[]): Promise<void> {
+  return invoke('reorder_connections', { order })
+}

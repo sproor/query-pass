@@ -2,8 +2,10 @@
 
 use std::io::IsTerminal;
 
-use tracing::level_filters::LevelFilter;
-use tracing_subscriber::{Layer, filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing::{Subscriber, level_filters::LevelFilter};
+use tracing_subscriber::{
+    Layer, filter::Targets, fmt::MakeWriter, layer::SubscriberExt, util::SubscriberInitExt,
+};
 
 const LEVEL_VARIABLE: &str = "LOG_LEVEL";
 
@@ -11,21 +13,32 @@ const LEVEL_VARIABLE: &str = "LOG_LEVEL";
 pub fn init() {
     let requested = std::env::var(LEVEL_VARIABLE).ok();
     let level = requested.as_deref().map(str::parse::<LevelFilter>);
-    let filter = filter_for(match level {
+    let level_or_default = match level {
         Some(Ok(level)) => level,
         Some(Err(_)) | None => LevelFilter::INFO,
-    });
+    };
 
-    let output = tracing_subscriber::fmt::layer()
-        .with_ansi(std::io::stderr().is_terminal())
-        .with_writer(std::io::stderr);
-    let started = tracing_subscriber::registry()
-        .with(output.with_filter(filter))
-        .try_init();
+    let started = subscriber(
+        level_or_default,
+        std::io::stderr().is_terminal(),
+        std::io::stderr,
+    );
+    let started = started.try_init();
 
     if started.is_ok() && matches!(level, Some(Err(_))) {
         tracing::warn!("{LEVEL_VARIABLE} is not a known level, using info");
     }
+}
+
+/// The same log written elsewhere, so a test can read it.
+pub fn subscriber<W>(level: LevelFilter, colours: bool, output: W) -> impl Subscriber + Send + Sync
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    let lines = tracing_subscriber::fmt::layer()
+        .with_ansi(colours)
+        .with_writer(output);
+    tracing_subscriber::registry().with(lines.with_filter(filter_for(level)))
 }
 
 /// Libraries stay at `WARN`: at lower levels some of them print what they send, passwords included.

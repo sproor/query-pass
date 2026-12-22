@@ -22,6 +22,23 @@ fail() {
 
 case $destination in
     works*) listen 60 ;;
+    forwards*)
+        # A real tunnel, only without encryption and without another computer.
+        exec python3 -c '
+import socket, sys, threading
+port, host, target = sys.argv[1:]
+def copy(source, sink):
+    while data := source.recv(65536):
+        sink.sendall(data)
+    sink.shutdown(socket.SHUT_WR)
+server = socket.create_server(("127.0.0.1", int(port)))
+while True:
+    near, _ = server.accept()
+    far = socket.create_connection((host, int(target)))
+    for pair in ((near, far), (far, near)):
+        threading.Thread(target=copy, args=pair, daemon=True).start()' \
+            "$port" "$(cut -d: -f3 <<<"$2")" "$(cut -d: -f4 <<<"$2")"
+        ;;
     slow*) sleep 0.5 && listen 60 ;;
     dies*) listen 0.3 ;;
     taken-once*) ((starts > 1)) && listen 60 ;;&

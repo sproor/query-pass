@@ -15,4 +15,8 @@ pub trait CatalogStore {
         id: &ProfileId,
         catalog: &Catalog,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// The connection now leads to another server or login.
+    fn forget_catalog(&self, id: &ProfileId)
+    -> impl Future<Output = Result<(), StoreError>> + Send;
 }

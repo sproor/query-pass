@@ -1,0 +1,171 @@
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use mysql_async::Conn;
+use query_pass_domain::{
+    ports::{ConnectError, RightsReader, Tunnels},
+    profile::{Connection, Secret},
+    schema::{Catalog, Column, Database, ServerInfo, Table, TableNames, View},
+    statement::Right,
+};
+use tokio::time::timeout;
+
+use super::{MySql, grants::Grants, session::query};
+
+/// A server with thousands of tables needs a while, a lost network answers never.
+const READ_LIMIT: Duration = Duration::from_secs(60);
+/// Every login sees the same there, so nothing about it is remembered.
+const EVERYBODY: &str = "'information_schema'";
+
+impl<T: Tunnels + Sync> RightsReader for MySql<T> {
+    async fn read_rights(
+        &self,
+        connection: &Connection,
+        password: &Secret,
+    ) -> Result<Catalog, ConnectError> {
+        let started = Instant::now();
+        let mut session = self.open(connection, password, None).await?;
+        let (catalog, unknown_grants) = timeout(READ_LIMIT, read(&mut session.conn))
+            .await
+            .map_err(|_| ConnectError::TooSlow)??;
+        session.close().await;
+
+        let id = connection.id();
+        if unknown_grants > 0 {
+            tracing::warn!(connection = %id, unknown_grants, "some grants were not understood");
+        }
+        tracing::info!(
+            connection = %id,
+            databases = catalog.databases.len(),
+            tables = catalog.databases.iter().map(|d| d.tables.len()).sum::<usize>(),
+            took = ?started.elapsed(),
+            "rights read"
+        );
+        Ok(catalog)
+    }
+}
+
+type TableKey = (String, String);
+
+async fn read(conn: &mut Conn) -> Result<(Catalog, usize), ConnectError> {
+    let (server, lower_case, read_only) = read_server(conn).await?;
+    let lines: Vec<String> = query(conn, "SHOW GRANTS").await?;
+    let grants = Grants::parse(lines.iter().map(String::as_str));
+    let mut columns = read_columns(conn).await?;
+    let mut views = read_views(conn).await?;
+
+    let names: Vec<String> = query(
+        conn,
+        &format!(
+            "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA \
+             WHERE SCHEMA_NAME <> {EVERYBODY} ORDER BY SCHEMA_NAME"
+        ),
+    )
+    .await?;
+    let mut databases: Vec<_> = names
+        .into_iter()
+        .map(|name| Database {
+            rights: grants.in_database(&name),
+            name,
+            tables: Vec::new(),
+        })
+        .collect();
+
+    let tables: Vec<TableKey> = query(
+        conn,
+        &format!(
+            "SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA <> {EVERYBODY} ORDER BY TABLE_SCHEMA, TABLE_NAME"
+        ),
+    )
+    .await?;
+    for key in tables {
+        let Some(database) = databases.iter_mut().find(|known| known.name == key.0) else {
+            continue;
+        };
+        database.tables.push(Table {
+            view: views.remove(&key),
+            rights: grants.on_table(&key.0, &key.1),
+            has_hidden_columns: !grants.sees_whole_table(&key.0, &key.1),
+            columns: columns.remove(&key).unwrap_or_default(),
+            name: key.1,
+        });
+    }
+
+    let catalog = Catalog {
+        table_names: if lower_case == 0 {
+            TableNames::CaseSensitive
+        } else {
+            TableNames::CaseInsensitive
+        },
+        read_only,
+        server,
+        databases,
+    };
+    Ok((catalog, grants.unknown))
+}
+
+async fn read_server(conn: &mut Conn) -> Result<(ServerInfo, u8, bool), ConnectError> {
+    let sql = "SELECT @@version, @@hostname, @@server_uuid, @@lower_case_table_names, \
+               @@read_only OR @@super_read_only OR @@innodb_read_only";
+    let mut rows: Vec<(String, String, String, u8, bool)> = query(conn, sql).await?;
+    let Some((version, hostname, uuid, lower_case, read_only)) = rows.pop() else {
+        return Err(ConnectError::Lost("the server gave no answer".to_owned()));
+    };
+    let server = ServerInfo {
+        version,
+        hostname,
+        uuid,
+    };
+    Ok((server, lower_case, read_only))
+}
+
+/// `PRIVILEGES` counts the active roles, so it holds the true rights to each column.
+async fn read_columns(conn: &mut Conn) -> Result<HashMap<TableKey, Vec<Column>>, ConnectError> {
+    let rows: Vec<(String, String, String, String, String)> = query(
+        conn,
+        &format!(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGES, EXTRA \
+             FROM information_schema.COLUMNS WHERE TABLE_SCHEMA <> {EVERYBODY} \
+             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"
+        ),
+    )
+    .await?;
+
+    let mut columns: HashMap<TableKey, Vec<Column>> = HashMap::new();
+    for (database, table, name, privileges, extra) in rows {
+        let rights = privileges
+            .split(',')
+            .filter_map(|privilege| match privilege {
+                "select" => Some(Right::Select),
+                "insert" => Some(Right::Insert),
+                "update" => Some(Right::Update),
+                _ => None,
+            });
+        columns.entry((database, table)).or_default().push(Column {
+            name,
+            invisible: extra.contains("INVISIBLE"),
+            rights: rights.collect(),
+        });
+    }
+    Ok(columns)
+}
+
+async fn read_views(conn: &mut Conn) -> Result<HashMap<TableKey, View>, ConnectError> {
+    let rows: Vec<(String, String, String)> = query(
+        conn,
+        &format!(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS \
+             WHERE TABLE_SCHEMA <> {EVERYBODY}"
+        ),
+    )
+    .await?;
+    let view = |(database, table, definition): (_, _, String)| {
+        // Without the right to read it the server gives an empty text.
+        let definition = Some(definition).filter(|text| !text.is_empty());
+        ((database, table), View { definition })
+    };
+    Ok(rows.into_iter().map(view).collect())
+}

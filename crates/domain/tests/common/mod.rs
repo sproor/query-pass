@@ -5,7 +5,7 @@
 
 use query_pass_domain::{
     profile::{Connection, ConnectionSettings, Environment, Profile, ProfileId, Tls},
-    schema::{Catalog, Column, Database, Table, TableNames, View},
+    schema::{Catalog, Column, Database, ServerInfo, Table, TableNames, View},
     statement::Right,
 };
 
@@ -13,6 +13,7 @@ pub fn catalog(databases: Vec<Database>) -> Catalog {
     Catalog {
         table_names: TableNames::CaseSensitive,
         read_only: false,
+        server: ServerInfo::default(),
         databases,
     }
 }

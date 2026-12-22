@@ -11,7 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+query-pass-application.workspace = true
+query-pass-domain.workspace = true
+query-pass-infrastructure.workspace = true
+serde.workspace = true
 tauri = { workspace = true, features = ["tray-icon"] }
+thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
@@ -21,3 +26,7 @@ tauri-build.workspace = true
 [dev-dependencies]
 # Not the Tauri plugin: it cannot set the urgency.
 notify-rust = "4.19"
+query-pass-testkit.workspace = true
+serde_json = "1"
+tempfile = "3.27"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

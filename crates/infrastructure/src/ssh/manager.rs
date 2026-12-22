@@ -40,7 +40,8 @@ impl Default for SshTunnels {
 }
 
 impl SshTunnels {
-    pub(super) fn with_program(program: OsString, idle_limit: Duration) -> Self {
+    /// For tests, which need a program that stands in for `ssh`.
+    pub fn with_program(program: OsString, idle_limit: Duration) -> Self {
         Self {
             program,
             idle_limit,

@@ -8,7 +8,7 @@ use mysql_async::{Conn, OptsBuilder, Row, prelude::Queryable};
 use query_pass_domain::{
     masking::{Analysis, ColumnRef, Origin, Rules, analyse, decide, error_text},
     result::{ResultColumn, Value},
-    schema::{Catalog, Column, Database, Table, TableNames, View},
+    schema::{Catalog, Column, Database, ServerInfo, Table, TableNames, View},
     statement::{ReadStatement, Right},
 };
 use query_pass_testkit::{MySql, fixtures};
@@ -64,6 +64,7 @@ async fn read_catalog(conn: &mut Conn) -> Catalog {
     Catalog {
         table_names: TableNames::CaseSensitive,
         read_only: false,
+        server: ServerInfo::default(),
         databases: vec![Database {
             name: "app_db".to_owned(),
             rights: [].into(),

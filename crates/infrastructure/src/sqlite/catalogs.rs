@@ -33,4 +33,13 @@ impl CatalogStore for Storage {
         })
         .await
     }
+
+    async fn forget_catalog(&self, id: &ProfileId) -> Result<(), StoreError> {
+        let id = id.0.clone();
+        self.run("forget the structure", move |database| {
+            database.execute("DELETE FROM catalogs WHERE connection_id = ?1", [id])?;
+            Ok(())
+        })
+        .await
+    }
 }
