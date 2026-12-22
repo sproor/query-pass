@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::profile::ProfileId;
+use crate::profile::{Environment, ProfileId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry {
@@ -11,6 +11,8 @@ pub struct HistoryEntry {
     pub profile: ProfileId,
     /// The name at that time. The connection may be renamed or deleted later.
     pub profile_name: String,
+    /// `None` for entries of the first versions.
+    pub environment: Option<Environment>,
     pub sql: String,
     pub outcome: Outcome,
 }

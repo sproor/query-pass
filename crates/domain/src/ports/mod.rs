@@ -1,19 +1,25 @@
 //! What the use cases need from the outside world.
 
+mod activity_log;
+mod approval;
 mod catalog_store;
 mod clock;
 mod connection_store;
 mod history_store;
+mod read_executor;
 mod rights_reader;
 mod secret_store;
 mod settings_store;
 mod tunnel;
 mod user_executor;
 
+pub use activity_log::ActivityLog;
+pub use approval::{ApprovalDesk, ApprovalQuestion};
 pub use catalog_store::CatalogStore;
 pub use clock::Clock;
 pub use connection_store::ConnectionStore;
 pub use history_store::HistoryStore;
+pub use read_executor::{ReadError, ReadExecutor, ReadRows};
 pub use rights_reader::{ConnectError, RightsReader};
 pub use secret_store::{SecretError, SecretStore};
 pub use settings_store::SettingsStore;

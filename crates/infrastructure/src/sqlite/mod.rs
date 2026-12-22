@@ -1,5 +1,6 @@
 //! Everything the app remembers on this computer, in one SQLite file.
 
+mod activity;
 mod catalogs;
 mod connections;
 mod history;

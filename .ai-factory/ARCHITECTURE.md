@@ -32,8 +32,9 @@ query-pass/
 │   │       ├── connections/      # Add, edit, re-check grants
 │   │       ├── manual_query/     # The user's own queries, confirmation, loaded rows
 │   │       ├── structure.rs      # Names for the suggestions of the editor
-│   │       ├── agent_query.rs    # Agent queries: approval, limits, masking, log
-│   │       └── activity_log.rs   # Browse and expire entries
+│   │       ├── agent/            # Agent queries: approval, limits, masking, log
+│   │       ├── activity_log.rs   # Expires old entries
+│   │       └── masking_settings.rs # Rules, exceptions and the switch
 │   ├── infrastructure/           # Adapters for the domain's ports
 │   │   └── src/
 │   │       ├── mysql/            # Execution, grant discovery
@@ -66,7 +67,7 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 | Crate | May depend on |
 |-------|---------------|
 | `domain` | `sqlparser`, `thiserror` and other libraries that do no I/O |
-| `application` | `domain` |
+| `application` | `domain`, `serde`, `serde_json`, `thiserror`, `tracing`: nothing that does I/O |
 | `infrastructure` | `domain` |
 | `ipc` | serialization libraries only |
 | `mcp` | `ipc`, `rmcp` |

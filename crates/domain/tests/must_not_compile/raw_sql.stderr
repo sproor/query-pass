@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+ --> tests/must_not_compile/raw_sql.rs:7:19
+  |
+7 |     executor.read("DELETE FROM users", password).await.unwrap()
+  |              ---- ^^^^^^^^^^^^^^^^^^^ expected `&ClearedRead`, found `&str`
+  |              |
+  |              arguments to this method are incorrect
+  |
+  = note: expected reference `&ClearedRead`
+             found reference `&'static str`
+note: method defined here
+ --> src/ports/read_executor.rs
+  |
+  |     fn read(
+  |        ^^^^

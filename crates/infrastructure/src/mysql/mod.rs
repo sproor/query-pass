@@ -2,6 +2,7 @@
 
 mod cancel;
 mod grants;
+mod read_executor;
 mod rights;
 mod session;
 mod tls;
@@ -10,6 +11,7 @@ mod values;
 
 use std::fs;
 
+pub use read_executor::AgentReads;
 pub use session::Session;
 pub use user_executor::UserQueries;
 

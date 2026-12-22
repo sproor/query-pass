@@ -3,7 +3,10 @@ use rusqlite::Connection;
 use super::OpenError;
 
 /// Never change a migration that was released. Add a new one.
-const MIGRATIONS: [&str; 1] = [include_str!("migrations/0001_init.sql")];
+const MIGRATIONS: [&str; 2] = [
+    include_str!("migrations/0001_init.sql"),
+    include_str!("migrations/0002_activity_log.sql"),
+];
 
 /// Brings the file to the current version, which is the number of migrations.
 pub(super) fn migrate(connection: &mut Connection) -> Result<(), OpenError> {

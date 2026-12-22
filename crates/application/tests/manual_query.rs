@@ -145,6 +145,10 @@ impl Clock for &Time {
     fn now(&self) -> SystemTime {
         *self.0.lock().unwrap()
     }
+
+    async fn sleep(&self, _time: Duration) {
+        std::future::pending().await
+    }
 }
 
 #[derive(Default)]

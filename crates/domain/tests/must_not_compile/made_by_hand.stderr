@@ -1,0 +1,11 @@
+error[E0451]: fields `connection`, `server_uuid` and `statement` of struct `ClearedRead` are private
+  --> tests/must_not_compile/made_by_hand.rs:8:9
+   |
+ 7 |     ClearedRead {
+   |     ----------- in this type
+ 8 |         connection,
+   |         ^^^^^^^^^^ private field
+ 9 |         server_uuid: String::new(),
+   |         ^^^^^^^^^^^ private field
+10 |         statement,
+   |         ^^^^^^^^^ private field

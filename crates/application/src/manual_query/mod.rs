@@ -358,6 +358,7 @@ where
             at: i64::try_from(since.unwrap_or_default().as_millis()).unwrap_or(i64::MAX),
             profile: settings.id.clone(),
             profile_name: settings.name.clone(),
+            environment: Some(settings.environment),
             sql: finished.sql.clone(),
             outcome: outcome(&finished.result),
         };

@@ -2,6 +2,7 @@
 
 mod allowlist;
 mod checked;
+mod cleared;
 mod dialect;
 mod error;
 mod functions;
@@ -20,6 +21,7 @@ pub use allowlist::INTRODUCERS;
 pub(crate) use allowlist::{is_dual, is_introducer, is_typed_literal, table_ref};
 pub(crate) use checked::clean_definition;
 pub use checked::{CheckError, CheckedRead};
+pub use cleared::{Approval, ApprovalRequest, ClearanceError, ClearedRead};
 pub use error::{Effect, StatementError};
 pub use functions::ALLOWED_FUNCTIONS;
 pub(crate) use functions::{is_allowed as is_allowed_function, plain_name};

@@ -8,7 +8,10 @@ use query_pass_domain::{
 };
 use tokio::time::{sleep, timeout};
 
-use super::{MySql, session::execute};
+use super::{
+    MySql,
+    session::{execute, query},
+};
 
 /// A request that comes just before the statement does nothing, so it is repeated.
 const REPEAT: Duration = Duration::from_millis(500);
@@ -67,5 +70,21 @@ impl<T: Tunnels + Sync> MySql<T> {
             killed,
             "the statement did not stop in time, its connection was ended"
         );
+    }
+
+    /// Whether the server has nothing left of the connection. `false` if it cannot be asked.
+    pub(super) async fn is_gone(&self, target: &Target) -> bool {
+        let asking = async {
+            let opened = self.open(&target.connection, &target.password, None);
+            let mut second = opened.await?;
+            let sql = format!(
+                "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = {}",
+                target.thread
+            );
+            let found: Option<u64> = query(&mut second.conn, &sql).await?.pop();
+            second.close().await;
+            Ok::<_, ConnectError>(found == Some(0))
+        };
+        matches!(timeout(LAST_TRY_LIMIT, asking).await, Ok(Ok(true)))
     }
 }

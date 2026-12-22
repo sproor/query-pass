@@ -8,10 +8,12 @@ use std::{
 };
 
 use query_pass_domain::{
-    history::HistoryEntry,
+    activity::{ActivityFilter, Completion, EntryId, NewEntry, SavedActivity},
+    history::{EditorTabs, HistoryEntry},
+    masking::Rules,
     ports::{
-        Address, CatalogStore, ConnectError, ConnectionStore, RightsReader, SecretError,
-        SecretStore, StoreError, TunnelError, Tunnels,
+        ActivityLog, Address, CatalogStore, ConnectError, ConnectionStore, RightsReader,
+        SecretError, SecretStore, SettingsStore, StoreError, TunnelError, Tunnels,
     },
     profile::{Connection, ProfileId, Secret},
     schema::{Catalog, Column, Table},
@@ -28,12 +30,18 @@ pub struct Outside {
     pub passwords: HashMap<String, Secret>,
     pub closed_tunnels: Vec<String>,
     pub history: Vec<HistoryEntry>,
+    pub rules: Rules,
+    pub activity: Vec<(NewEntry, Option<(Completion, String)>)>,
+    pub log_is_broken: bool,
+    pub log_breaks_later: bool,
     pub checked_with: Vec<Secret>,
     /// What happened to passwords and settings, in this order.
     pub steps: Vec<&'static str>,
     pub server_is_down: bool,
     pub disk_is_full: bool,
     pub keyring_is_locked: bool,
+    /// Reading fails as well.
+    pub keyring_hides_passwords: bool,
 }
 
 #[derive(Default)]
@@ -100,6 +108,9 @@ impl CatalogStore for &Memory {
 
 impl SecretStore for &Memory {
     async fn password(&self, id: &ProfileId) -> Result<Option<Secret>, SecretError> {
+        if self.get().keyring_hides_passwords {
+            return Err(SecretError::Locked);
+        }
         Ok(self.get().passwords.get(&id.0).cloned())
     }
 
@@ -165,5 +176,72 @@ pub fn table(name: &str, columns: Vec<Column>, rights: &[Right]) -> Table {
         rights: rights.iter().copied().collect(),
         has_hidden_columns: false,
         columns,
+    }
+}
+
+impl SettingsStore for &Memory {
+    async fn masking_rules(&self) -> Result<Rules, StoreError> {
+        Ok(self.get().rules.clone())
+    }
+
+    async fn save_masking_rules(&self, rules: &Rules) -> Result<(), StoreError> {
+        self.get().rules = rules.clone();
+        Ok(())
+    }
+
+    async fn editor_tabs(&self) -> Result<EditorTabs, StoreError> {
+        Ok(EditorTabs::default())
+    }
+
+    async fn save_editor_tabs(&self, _tabs: &EditorTabs) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+impl ActivityLog for &Memory {
+    async fn open_entry(&self, entry: &NewEntry) -> Result<EntryId, StoreError> {
+        let mut outside = self.get();
+        outside.steps.push("entry opened");
+        if outside.log_is_broken {
+            return Err(disk_error());
+        }
+        outside.activity.push((entry.clone(), None));
+        Ok(EntryId(i64::try_from(outside.activity.len()).unwrap()))
+    }
+
+    async fn complete_entry(
+        &self,
+        id: EntryId,
+        completion: &Completion,
+        answer: &str,
+    ) -> Result<(), StoreError> {
+        let mut outside = self.get();
+        outside.steps.push("entry completed");
+        if outside.log_breaks_later {
+            return Err(disk_error());
+        }
+        let place = usize::try_from(id.0 - 1).unwrap();
+        outside.activity[place].1 = Some((completion.clone(), answer.to_owned()));
+        Ok(())
+    }
+
+    async fn entries(
+        &self,
+        _filter: ActivityFilter,
+        _before: Option<EntryId>,
+        _limit: usize,
+    ) -> Result<Vec<SavedActivity>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn answer(&self, _id: EntryId) -> Result<Option<String>, StoreError> {
+        Ok(None)
+    }
+
+    async fn delete_entries_before(&self, at: i64) -> Result<usize, StoreError> {
+        let mut outside = self.get();
+        let before = outside.activity.len();
+        outside.activity.retain(|(entry, _)| entry.at >= at);
+        Ok(before - outside.activity.len())
     }
 }

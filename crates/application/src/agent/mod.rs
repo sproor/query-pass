@@ -1,0 +1,436 @@
+//! Everything an agent can ask for, and every decision about it.
+//!
+//! The order never changes: open an entry in the log, read the statement, choose a connection,
+//! check the views behind it, ask the user, check once more that nothing has changed, run, mask,
+//! complete the entry, answer. Each step takes what only the step before it can make.
+
+mod plan;
+mod race;
+mod reply;
+mod schema;
+
+pub use reply::AgentAnswer;
+
+use std::{
+    fmt,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use query_pass_domain::{
+    activity::{AgentOutcome, Completion, EntryId, NewEntry, Question},
+    masking::{Rules, decide, error_text},
+    ports::{
+        ActivityLog, ApprovalDesk, ApprovalQuestion, CatalogStore, Clock, ConnectError,
+        ConnectionStore, ReadError, ReadExecutor, ReadRows, RightsReader, SecretStore,
+        SettingsStore, StoreError, Tunnels,
+    },
+    profile::{Environment, ProfileId},
+    statement::{ApprovalRequest, ClearanceError, ClearedRead, ReadStatement},
+};
+
+use crate::{connections::Connections, masking_settings::MaskingState};
+use plan::{NoPlan, Plan};
+use race::{First, race};
+use reply::Reply;
+
+/// From the approval to the answer, whatever a server or the keyring does.
+const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+/// An unknown table can be a new one, but an agent must not keep the servers busy with guesses.
+const RECHECK_PAUSE: Duration = Duration::from_secs(5 * 60);
+const RECHECK_LIMIT: Duration = Duration::from_secs(20);
+/// Agents choose their names themselves.
+const MAX_AGENT_NAME: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRequest {
+    /// What the agent calls itself.
+    pub agent: String,
+    pub environment: Environment,
+    pub question: Question,
+}
+
+/// The use case with everything it needs from outside.
+pub struct AgentQueries<S, K, R, T, E, A, C> {
+    connections: Connections<S, K, R, T>,
+    executor: E,
+    approvals: A,
+    clock: C,
+    masking: Arc<MaskingState>,
+    /// When the rights were read again because of an unknown table.
+    last_recheck: Mutex<Option<SystemTime>>,
+    /// Requests without an answer.
+    running: AtomicUsize,
+}
+
+impl<S, K, R, T, E, A, C> fmt::Debug for AgentQueries<S, K, R, T, E, A, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentQueries").finish_non_exhaustive()
+    }
+}
+
+/// Counts a request until its answer is in the log, also when it is dropped.
+struct Running<'a>(&'a AtomicUsize);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl<S, K, R, T, E, A, C> AgentQueries<S, K, R, T, E, A, C>
+where
+    S: ConnectionStore + CatalogStore + SettingsStore + ActivityLog + Sync,
+    K: SecretStore + Sync,
+    R: RightsReader + Sync,
+    T: Tunnels + Sync,
+    E: ReadExecutor + Sync,
+    A: ApprovalDesk + Sync,
+    C: Clock + Sync,
+{
+    pub fn new(
+        connections: Connections<S, K, R, T>,
+        executor: E,
+        approvals: A,
+        clock: C,
+        masking: Arc<MaskingState>,
+    ) -> Self {
+        Self {
+            connections,
+            executor,
+            approvals,
+            clock,
+            masking,
+            last_recheck: Mutex::default(),
+            running: AtomicUsize::new(0),
+        }
+    }
+
+    /// Whether some request has no answer yet.
+    pub fn is_busy(&self) -> bool {
+        self.running.load(Ordering::SeqCst) > 0
+    }
+
+    /// Answers a request. `cancelled` ends when nobody waits for the answer any more.
+    ///
+    /// Nothing happens without an entry in the log, and nothing is answered that is not in it.
+    pub async fn handle(
+        &self,
+        request: AgentRequest,
+        cancelled: impl Future<Output = ()> + Send,
+    ) -> AgentAnswer {
+        self.running.fetch_add(1, Ordering::SeqCst);
+        let _running = Running(&self.running);
+        let started = Instant::now();
+        let since = self.clock.now().duration_since(UNIX_EPOCH);
+        let entry = NewEntry {
+            at: millis(since.unwrap_or_default()),
+            agent: request.agent.chars().take(MAX_AGENT_NAME).collect(),
+            environment: request.environment,
+            question: request.question.clone(),
+        };
+        let store = &self.connections.store;
+        let id = match store.open_entry(&entry).await {
+            Ok(id) => id,
+            Err(error) => return no_log(&error),
+        };
+        tracing::info!(entry = id.0, environment = ?entry.environment, "request of an agent");
+
+        // Asked first: nothing may start for an agent that has already given up.
+        let reply = match race(cancelled, self.reply(&entry, id)).await {
+            First::Left(()) => {
+                Reply::refused(AgentOutcome::Cancelled, "The request was cancelled.")
+            }
+            First::Right(reply) => reply,
+        };
+        let completion = Completion {
+            took_ms: millis(started.elapsed()),
+            outcome: reply.outcome,
+            connection: reply.connection,
+            rows: reply.rows,
+            is_unmasked: reply.is_unmasked,
+            note: reply.note,
+        };
+        if let Err(error) = store.complete_entry(id, &completion, &reply.text).await {
+            return no_log(&error);
+        }
+        tracing::info!(entry = id.0, outcome = ?reply.outcome, took = ?started.elapsed(), "agent answered");
+        AgentAnswer {
+            text: reply.text,
+            is_refusal: reply.outcome != AgentOutcome::Answered,
+        }
+    }
+
+    async fn reply(&self, entry: &NewEntry, id: EntryId) -> Reply {
+        let environment = entry.environment;
+        match &entry.question {
+            Question::Query { sql } => {
+                let reply = self.query(entry, id, sql).await;
+                reply.unwrap_or_else(|refusal| refusal)
+            }
+            Question::ListTables { database } => {
+                match plan::available(&self.connections.store, environment).await {
+                    Ok(profiles) => {
+                        schema::list_tables(&profiles, environment, database.as_deref())
+                    }
+                    Err(error) => storage_failed(&error),
+                }
+            }
+            Question::DescribeTable { database, table } => {
+                let store = &self.connections.store;
+                let profiles = plan::available(store, environment).await;
+                match (profiles, store.masking_rules().await) {
+                    (Ok(profiles), Ok(rules)) => schema::describe_table(
+                        &profiles,
+                        environment,
+                        database.as_deref(),
+                        table,
+                        &rules,
+                    ),
+                    (Err(error), _) | (_, Err(error)) => storage_failed(&error),
+                }
+            }
+        }
+    }
+
+    /// The error side holds a refusal, so `?` ends the request at any step.
+    async fn query(&self, entry: &NewEntry, id: EntryId, sql: &str) -> Result<Reply, Reply> {
+        let statement = ReadStatement::parse(sql).map_err(|error| {
+            Reply::refused(AgentOutcome::Refused, format!("Not allowed: {error}."))
+        })?;
+        let plan = self.plan(&statement, entry.environment).await?;
+        let name = plan.profile.connection.settings().name.clone();
+        let cleared = self.clear(entry, id, &statement, &plan).await;
+        let (cleared, was_unmasked) = cleared.map_err(|reply| reply.on(&name))?;
+
+        let read = self.run(&cleared).await.map_err(|reply| reply.on(&name))?;
+        let rules = self.rules().await.map_err(|reply| reply.on(&name))?;
+        // Real values go out only if masking was off when the question was asked and still is.
+        let is_unmasked = was_unmasked && self.masking.off_for(self.clock.now()).is_some();
+        let masking = decide(
+            &plan.analysis,
+            &read.columns,
+            &rules,
+            statement.is_explain(),
+        );
+        let rows = read.rows.len();
+        let masking = (!is_unmasked).then_some(&masking);
+        let text = reply::table(read, masking, cleared.database()).map_err(|_| {
+            Reply::refused(AgentOutcome::Failed, "The answer could not be written.").on(&name)
+        })?;
+        let mut reply = Reply::answered(text, Some(rows)).on(&name);
+        reply.is_unmasked = is_unmasked;
+        Ok(reply)
+    }
+
+    /// Chooses the connection and checks the statement against its structure. An unknown table can
+    /// be newer than the last check.
+    async fn plan(
+        &self,
+        statement: &ReadStatement,
+        environment: Environment,
+    ) -> Result<Plan, Reply> {
+        let store = &self.connections.store;
+        let mut is_first = true;
+        loop {
+            let profiles = plan::available(store, environment).await;
+            let profiles = profiles.map_err(|error| storage_failed(&error))?;
+            match plan::plan(statement, environment, &profiles) {
+                Ok(plan) => return Ok(plan),
+                Err(NoPlan::Refused(reply)) => return Err(reply),
+                Err(NoPlan::UnknownTables(tables)) => {
+                    let ids: Vec<_> = profiles.iter().map(|p| p.connection.id().clone()).collect();
+                    if is_first && self.recheck(&ids).await {
+                        is_first = false;
+                        continue;
+                    }
+                    let text = format!(
+                        "No available connection knows these tables: {}. List the tables to see \
+                         which there are.",
+                        plan::names(&tables)
+                    );
+                    return Err(Reply::refused(AgentOutcome::Refused, text));
+                }
+            }
+        }
+    }
+
+    /// Reads the rights again, but not after every wrong name. Returns whether it was done.
+    async fn recheck(&self, ids: &[ProfileId]) -> bool {
+        {
+            let now = self.clock.now();
+            let mut last = self
+                .last_recheck
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let is_recent = last.is_some_and(|last| {
+                let passed = now.duration_since(last);
+                passed.is_ok_and(|passed| passed < RECHECK_PAUSE)
+            });
+            if is_recent {
+                return false;
+            }
+            *last = Some(now);
+        }
+        tracing::info!("an agent named an unknown table, reading the rights again");
+        let checks = async {
+            for id in ids {
+                if let Err(error) = self.connections.check(id).await {
+                    // Its text can hold an address.
+                    let reason = format!("{error:?}");
+                    let reason = reason.split(['(', ' ']).next();
+                    tracing::warn!(connection = %id, reason, "rights were not read again");
+                }
+            }
+        };
+        let limit = self.clock.sleep(RECHECK_LIMIT);
+        matches!(race(checks, limit).await, First::Left(()))
+    }
+
+    /// Clears the statement for its server. On `Prod` the user decides. Also returns whether
+    /// masking was off at that moment.
+    async fn clear(
+        &self,
+        entry: &NewEntry,
+        id: EntryId,
+        statement: &ReadStatement,
+        plan: &Plan,
+    ) -> Result<(ClearedRead, bool), Reply> {
+        let is_unmasked = self.masking.off_for(self.clock.now()).is_some();
+        if entry.environment == Environment::Local {
+            let cleared = ClearedRead::local(&plan.profile, plan.read.clone());
+            let cleared = cleared.map_err(not_cleared)?;
+            return Ok((cleared, is_unmasked));
+        }
+
+        let question = ApprovalQuestion {
+            agent: entry.agent.clone(),
+            request: ApprovalRequest::new(&plan.profile, plan.read.clone()),
+            is_unmasked,
+            touches_masked: self.rules().await?.touches_masked(&plan.analysis),
+        };
+        let approval = self.approvals.ask(id, &question).await;
+        tracing::info!(entry = id.0, ?approval, "approval answered");
+        let cleared = ClearedRead::after_approval(question.request, approval);
+        let cleared = cleared.map_err(not_cleared)?;
+
+        // Two minutes are long enough to change a connection, a rule or the known structure. What
+        // runs must be what was shown.
+        let profiles = plan::available(&self.connections.store, entry.environment).await;
+        let profiles = profiles.map_err(|error| storage_failed(&error))?;
+        let newer = plan::plan(statement, entry.environment, &profiles);
+        match newer {
+            Ok(newer) if plan.is_same(&newer) => Ok((cleared, is_unmasked)),
+            _ => Err(Reply::refused(
+                AgentOutcome::Refused,
+                "The connection or the known structure has changed while the user was asked. Ask \
+                 again.",
+            )),
+        }
+    }
+
+    async fn run(&self, cleared: &ClearedRead) -> Result<ReadRows, Reply> {
+        let id = cleared.connection().id();
+        let working = async {
+            let password = self.connections.secrets.password(id).await;
+            let password =
+                password.map_err(|error| cannot_connect().with_note(error.to_string()))?;
+            let password = password.ok_or_else(|| {
+                cannot_connect().with_note("there is no password for this connection")
+            })?;
+            let read = self.executor.read(cleared, &password).await;
+            read.map_err(not_read)
+        };
+        match race(working, self.clock.sleep(ANSWER_LIMIT)).await {
+            First::Left(read) => read,
+            First::Right(()) => Err(not_read(ReadError::TooSlow {
+                may_still_run: true,
+            })),
+        }
+    }
+
+    async fn rules(&self) -> Result<Rules, Reply> {
+        let rules = self.connections.store.masking_rules().await;
+        rules.map_err(|error| storage_failed(&error))
+    }
+}
+
+/// How the environments are called in texts.
+fn name(environment: Environment) -> &'static str {
+    match environment {
+        Environment::Prod => "Prod",
+        Environment::Local => "Local",
+    }
+}
+
+fn millis(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
+}
+
+fn no_log(error: &StoreError) -> AgentAnswer {
+    tracing::error!(%error, "the activity log is unavailable");
+    AgentAnswer {
+        text: "The activity log is unavailable, so nothing is answered.".to_owned(),
+        is_refusal: true,
+    }
+}
+
+fn storage_failed(error: &StoreError) -> Reply {
+    let text = "The app cannot read its own settings.";
+    Reply::refused(AgentOutcome::Failed, text).with_note(error.to_string())
+}
+
+fn not_cleared(error: ClearanceError) -> Reply {
+    let outcome = match error {
+        ClearanceError::RefusedByUser => AgentOutcome::RefusedByUser,
+        ClearanceError::NoAnswer => AgentOutcome::Expired,
+        ClearanceError::ApprovalRequired | ClearanceError::NotAsked => AgentOutcome::Refused,
+    };
+    let text = match error {
+        ClearanceError::ApprovalRequired => "This server needs the user's approval.",
+        ClearanceError::RefusedByUser => {
+            "The user has refused this query. Do not repeat it. Ask the user how to go on."
+        }
+        ClearanceError::NoAnswer => {
+            "The user did not answer within 2 minutes. Ask the user before you try again."
+        }
+        ClearanceError::NotAsked => "The user could not be asked, so nothing has run.",
+    };
+    Reply::refused(outcome, text)
+}
+
+/// The reason can name hosts and logins, so only the user gets it.
+fn cannot_connect() -> Reply {
+    let text = "The app cannot connect to the server. The user can see the reason in query-pass.";
+    Reply::refused(AgentOutcome::Failed, text)
+}
+
+fn not_read(error: ReadError) -> Reply {
+    let failed = |text: String| Reply::refused(AgentOutcome::Failed, text);
+    match error {
+        ReadError::Connect(ConnectError::Server { code, message }) => {
+            cannot_connect().with_note(format!("MySQL error {code}: {message}"))
+        }
+        ReadError::Connect(error) => cannot_connect().with_note(error.to_string()),
+        ReadError::OtherServer => cannot_connect().with_note(
+            "another server answers at the address of this Local connection: check it again",
+        ),
+        ReadError::Server { code, message } => failed(error_text(code, &message)),
+        ReadError::Busy => failed(
+            "Too many queries of agents are running already. Try again in a minute.".to_owned(),
+        ),
+        ReadError::Lost => failed("The connection to the server was lost.".to_owned()),
+        ReadError::TooSlow { may_still_run } => {
+            let reply =
+                failed("The query was stopped, because it took longer than 30 seconds.".to_owned());
+            if may_still_run {
+                reply.with_note("the server did not react, so the query may still run there")
+            } else {
+                reply
+            }
+        }
+    }
+}

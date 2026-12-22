@@ -141,7 +141,7 @@ where
 }
 
 /// Keeps only texts that are known to be harmless. Some errors of the driver hold rows.
-fn connect_error(error: &Error) -> ConnectError {
+pub(super) fn connect_error(error: &Error) -> ConnectError {
     match error {
         Error::Server(error) if error.code == ACCESS_DENIED => ConnectError::AccessDenied,
         Error::Server(error) => ConnectError::Server {

@@ -1,7 +1,10 @@
 use query_pass_domain::{
+    activity::{
+        ActivityFilter, AgentOutcome, Completion, EntryId, NewEntry, OutcomeFilter, Question,
+    },
     history::{EditorTab, EditorTabs, HistoryEntry, Outcome},
     masking::Rules,
-    ports::{CatalogStore, ConnectionStore, HistoryStore, SettingsStore},
+    ports::{ActivityLog, CatalogStore, ConnectionStore, HistoryStore, SettingsStore},
     profile::{Connection as Server, ConnectionSettings, Environment, ProfileId, Tls},
     schema::{Catalog, Column, Database, ServerInfo, Table, TableNames, View},
     statement::Right,
@@ -170,6 +173,7 @@ async fn history_is_read_from_the_newest_and_can_be_searched() {
             at,
             profile: ProfileId("a".to_owned()),
             profile_name: "Main".to_owned(),
+            environment: Some(Environment::Local),
             sql: format!("SELECT {at} FROM Users WHERE name LIKE '100%'"),
             outcome,
         };
@@ -291,4 +295,156 @@ async fn an_unsafe_connection_in_the_file_is_not_accepted() {
         error.to_string(),
         "cannot read the connections: the saved data is damaged"
     );
+}
+
+fn asked(at: i64, environment: Environment, sql: &str) -> NewEntry {
+    NewEntry {
+        at,
+        agent: "sample agent".to_owned(),
+        environment,
+        question: Question::Query {
+            sql: sql.to_owned(),
+        },
+    }
+}
+
+fn ended(outcome: AgentOutcome) -> Completion {
+    Completion {
+        took_ms: 12,
+        outcome,
+        connection: Some("Main".to_owned()),
+        rows: Some(3),
+        is_unmasked: true,
+        note: Some("more for the user".to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn the_activity_log_keeps_every_kind_of_end_and_the_exact_answer() {
+    let (_dir, storage) = storage();
+    let outcomes = [
+        AgentOutcome::Answered,
+        AgentOutcome::Refused,
+        AgentOutcome::RefusedByUser,
+        AgentOutcome::Expired,
+        AgentOutcome::Cancelled,
+        AgentOutcome::Failed,
+    ];
+    let answer = "{\"rows\":[[\"naïve ☂\\n\",null]]}\u{0}\u{202e}";
+    let mut ids = Vec::new();
+    for (at, outcome) in (1..).zip(outcomes) {
+        let entry = asked(at, Environment::Prod, "SELECT 1");
+        let id = storage.open_entry(&entry).await.unwrap();
+        let completion = ended(outcome);
+        storage
+            .complete_entry(id, &completion, answer)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    let tables = NewEntry {
+        question: Question::ListTables { database: None },
+        ..asked(7, Environment::Local, "")
+    };
+    let open = storage.open_entry(&tables).await.unwrap();
+
+    let all = ActivityFilter::default();
+    let entries = storage.entries(all, None, 100).await.unwrap();
+    assert_eq!(entries.len(), 7);
+    assert_eq!((entries[0].id, &entries[0].entry), (open, &tables));
+    assert_eq!(entries[0].completion, None);
+    assert_eq!(entries[6].completion, Some(ended(AgentOutcome::Answered)));
+    assert_eq!(
+        storage.answer(ids[0]).await.unwrap().as_deref(),
+        Some(answer)
+    );
+    assert_eq!(storage.answer(open).await.unwrap(), None);
+
+    for (index, outcome) in outcomes.into_iter().enumerate() {
+        let filter = ActivityFilter {
+            environment: Some(Environment::Prod),
+            outcome: Some(OutcomeFilter::Ended(outcome)),
+        };
+        let found = storage.entries(filter, None, 100).await.unwrap();
+        assert_eq!(found.iter().map(|e| e.id).collect::<Vec<_>>(), [ids[index]]);
+    }
+    let unfinished = ActivityFilter {
+        environment: None,
+        outcome: Some(OutcomeFilter::Unfinished),
+    };
+    let found = storage.entries(unfinished, None, 100).await.unwrap();
+    assert_eq!(found.iter().map(|e| e.id).collect::<Vec<_>>(), [open]);
+
+    let page = storage.entries(all, Some(ids[4]), 2).await.unwrap();
+    assert_eq!(
+        page.iter().map(|e| e.id).collect::<Vec<_>>(),
+        [ids[3], ids[2]]
+    );
+}
+
+#[tokio::test]
+async fn an_entry_is_completed_once() {
+    let (_dir, storage) = storage();
+    let entry = asked(1, Environment::Local, "SELECT 1");
+    let id = storage.open_entry(&entry).await.unwrap();
+    let completion = ended(AgentOutcome::Answered);
+    storage
+        .complete_entry(id, &completion, "first")
+        .await
+        .unwrap();
+
+    assert!(
+        storage
+            .complete_entry(id, &completion, "second")
+            .await
+            .is_err()
+    );
+    assert!(
+        storage
+            .complete_entry(EntryId(99), &completion, "none")
+            .await
+            .is_err()
+    );
+    assert_eq!(storage.answer(id).await.unwrap().as_deref(), Some("first"));
+}
+
+#[tokio::test]
+async fn old_entries_are_deleted_also_unfinished_ones() {
+    let (_dir, storage) = storage();
+    for at in [10, 20, 30] {
+        storage
+            .open_entry(&asked(at, Environment::Local, "SELECT 1"))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(storage.delete_entries_before(20).await.unwrap(), 1);
+
+    let entries = storage.entries(ActivityFilter::default(), None, 100).await;
+    let left: Vec<_> = entries.unwrap().iter().map(|e| e.entry.at).collect();
+    assert_eq!(left, [30, 20]);
+}
+
+#[tokio::test]
+async fn a_file_of_the_first_version_is_brought_up_to_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Connection::open(dir.path().join("query-pass.db")).unwrap();
+    old.execute_batch(include_str!("migrations/0001_init.sql"))
+        .unwrap();
+    old.pragma_update(None, "user_version", 1).unwrap();
+    old.execute(
+        "INSERT INTO history (at, profile_id, profile_name, sql, outcome)
+         VALUES (1, 'a', 'Main', 'SELECT 1', 'succeeded')",
+        [],
+    )
+    .unwrap();
+    drop(old);
+
+    let storage = Storage::open(dir.path()).unwrap();
+
+    let history = storage.history("", None, 10).await.unwrap();
+    assert_eq!(history[0].entry.sql, "SELECT 1");
+    assert_eq!(history[0].entry.environment, None);
+    let entry = asked(1, Environment::Local, "SELECT 1");
+    assert!(storage.open_entry(&entry).await.is_ok());
 }
