@@ -36,3 +36,10 @@ unwrap_used = "deny"
 [workspace.lints.cargo]
 # The versions are pinned before the crates that need them exist.
 unused_workspace_dependencies = "allow"
+
+# Enough for a readable backtrace. Full debug information took 33 GB.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

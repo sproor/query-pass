@@ -195,6 +195,10 @@ impl Joined {
                 && match (database, &source.database) {
                     (None, _) => true,
                     (Some(wanted), Some(database)) => same_table(database, wanted, table_names)?,
+                    // MySQL can take `db.t.x` for a subquery or a `WITH` name `t`.
+                    (Some(_), None) if same_table(&source.name, name, table_names)? => {
+                        return Err(Doubt);
+                    }
                     (Some(_), None) => false,
                 };
             if same && found.replace(source).is_some() {

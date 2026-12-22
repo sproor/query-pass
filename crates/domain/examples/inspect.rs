@@ -8,7 +8,7 @@ use query_pass_domain::{
     masking::{Rules, analyse, decide},
     profile::{Caller, Decision, Environment, Profile, Request, select},
     result::ResultColumn,
-    statement::{Need, ReadStatement, Right},
+    statement::{CheckedRead, Need, ReadStatement, Right},
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -58,7 +58,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     };
     let rules = Rules::default();
-    let analysis = analyse(&read, &chosen.catalog, database.as_deref());
+    let read = match CheckedRead::new(read, &chosen.catalog, database.as_deref()) {
+        Ok(read) => read,
+        Err(reason) => {
+            println!("refused for an agent: {reason}");
+            return Ok(());
+        }
+    };
+    let analysis = analyse(&read, &chosen.catalog);
+    if analysis.has_rare_form && rules.touches_masked(&analysis) {
+        println!("a rare form next to a masked column: only literals and COUNT are shown");
+    }
     if rules.touches_masked(&analysis) {
         println!("error texts of the server are hidden");
     }
@@ -75,7 +85,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             column: String::new(),
         })
         .collect();
-    let masking = decide(&analysis, &columns, &rules, read.is_explain());
+    let masking = decide(&analysis, &columns, &rules, read.statement().is_explain());
     for (index, (origin, treatment)) in origins.iter().zip(masking.treatments()).enumerate() {
         println!("column {}: {treatment:?}, {origin:?}", index + 1);
     }

@@ -5,6 +5,10 @@ pub enum StatementError {
     Empty,
     #[error("the statement is too long")]
     TooLong,
+    #[error("the statement reads more than 61 tables")]
+    TooManyTables,
+    #[error("the operator MOD cannot be read, write % or MOD(a, b)")]
+    InfixMod,
     #[error("the statement cannot be read: {0}")]
     Unreadable(String),
     #[error("the statement could not be analysed")]
@@ -45,6 +49,18 @@ pub enum StatementError {
     Modifier,
     #[error("only EXPLAIN without options is allowed")]
     ExplainOption,
+    #[error("LATERAL is not allowed")]
+    Lateral,
+    #[error("{0} needs a length written as a number of at most 1000")]
+    Length(&'static str),
+    #[error("a filter in SHOW can call a function")]
+    ShowFilter,
+    #[error("the view {view} cannot be proven harmless: {reason}")]
+    View { view: String, reason: Box<Self> },
+    #[error("its definition cannot be read")]
+    HiddenDefinition,
+    #[error("it reads {0}, which this login cannot see")]
+    OutOfSight(String),
     #[error("{0} is not supported")]
     Unsupported(&'static str),
 }
@@ -67,14 +83,22 @@ impl StatementError {
             | Self::SystemVariable(_)
             | Self::SystemDatabase(_)
             | Self::Modifier
+            | Self::Lateral
+            | Self::HiddenDefinition
+            | Self::OutOfSight(_)
+            | Self::Length(_)
             | Self::AmbiguousName(_) => Effect::Harmless,
             Self::OptimizerHint
+            | Self::ShowFilter
+            | Self::View { .. }
             | Self::UserVariable(_)
             | Self::UnknownFunction(_)
             | Self::FunctionSpelling(_) => Effect::Unproven,
             Self::Empty
             | Self::TooLong
+            | Self::TooManyTables
             | Self::Unreadable(_)
+            | Self::InfixMod
             | Self::Internal
             | Self::SeveralStatements
             | Self::SessionStatement

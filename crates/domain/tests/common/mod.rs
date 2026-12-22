@@ -38,6 +38,7 @@ pub fn table(name: &str, columns: &str) -> Table {
             .map(|column| Column {
                 name: column.to_owned(),
                 invisible: false,
+                generated: None,
                 rights: [Right::Select].into(),
             })
             .collect(),

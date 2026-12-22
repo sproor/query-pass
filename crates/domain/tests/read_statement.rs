@@ -47,7 +47,6 @@ fn accepts_ordinary_reads() {
         "SELECT SUM(x) OVER w FROM t WINDOW w AS (ORDER BY y)",
         "SELECT doc->>'$.a', doc->'$.b', JSON_EXTRACT(doc, '$.c') FROM t",
         "SELECT j.a FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (a INT PATH '$')) AS j",
-        "SELECT * FROM users u, LATERAL (SELECT * FROM orders o WHERE o.user_id = u.id) x",
         "SELECT * FROM (a JOIN b USING (x)) RIGHT JOIN c ON c.y = a.y",
         "SELECT * FROM a NATURAL JOIN b STRAIGHT_JOIN c CROSS JOIN d",
         "SELECT 1 FROM t PARTITION (p0) FORCE INDEX (i)",
@@ -296,7 +295,6 @@ fn refuses_functions_that_are_not_on_the_list() {
         "SELECT 1 WHERE 1 BETWEEN 0 AND SLEEP(1)",
         "SELECT NOW() - INTERVAL SLEEP(1) DAY",
         "SELECT * FROM JSON_TABLE(SLEEP(1), '$' COLUMNS (a INT PATH '$')) j",
-        "SELECT * FROM users u, LATERAL (SELECT SLEEP(u.id)) x",
         "SELECT CAST(SLEEP(1) AS CHAR)",
         "SELECT TRIM(SLEEP(1))",
         "SELECT SUBSTRING('a', SLEEP(1))",
@@ -494,4 +492,77 @@ proptest! {
         let _ = ReadStatement::parse(&words.join(" "));
         let _ = ReadStatement::parse(&words.concat());
     }
+}
+
+#[test]
+fn refuses_words_that_only_the_parser_takes_for_a_literal() {
+    for sql in [
+        "SELECT TIMETZ 'x' FROM t",
+        "SELECT TIMESTAMPTZ 'x' FROM t",
+        "SELECT TIMETZ(3) 'x'",
+        "SELECT TIMESTAMPTZ(3) 'x'",
+        "SELECT TIME(3) 'x'",
+        "SELECT TIMESTAMP(3) 'x'",
+        "SELECT TIMESTAMP WITH TIME ZONE 'x'",
+        "SELECT DATETIME 'x'",
+        "SELECT _d 'x' FROM t",
+        "SELECT _d'x' FROM t",
+        "SELECT `_utf8mb4` 'x' FROM t",
+        "SELECT _ 'x' FROM t",
+        "SELECT 0x FROM t",
+        "SELECT CONCAT(0x, 'z') FROM t",
+    ] {
+        refuse(sql);
+    }
+    accept("SELECT DATE '2026-01-01', TIME '10:00', TIMESTAMP '2026-01-01 10:00'");
+    accept("SELECT _utf8mb4'x', _latin1 'x', _binary 'x', 0x41, _d, _d AS x FROM t");
+}
+
+#[test]
+fn refuses_what_a_server_cannot_be_trusted_with() {
+    // MySQL 8.0.46 crashes on this one when ONLY_FULL_GROUP_BY is off.
+    refuse(
+        "SELECT (WITH q AS (SELECT e, (x) FROM (SELECT 3) t2) SELECT x FROM \
+         ((SELECT * FROM a) t1 JOIN LATERAL (SELECT m, IF(t1.e, t1.k, t1.x) FROM \
+         (SELECT CASE WHEN NULL THEN t1.e END) a LIMIT 3) t2 USING (m)) NATURAL JOIN q) \
+         FROM (SELECT m e, x FROM a LIMIT 3) t1 GROUP BY e",
+    );
+    refuse("SELECT * FROM users u, LATERAL (SELECT u.id) x");
+    refuse("SELECT * FROM users u JOIN LATERAL (SELECT u.id) x ON 1");
+    // Neither a time limit nor KILL stops a function in the middle.
+    refuse("SELECT REPEAT('a', 1000000)");
+    refuse("SELECT SPACE(1000000)");
+    refuse("SELECT LPAD('a', 1000001, 'b')");
+    refuse("SELECT RPAD('a', id, 'b') FROM users");
+    refuse("SELECT RPAD('a', 500 + 500, 'b') FROM users");
+    accept("SELECT LPAD(id, 10, '0'), RPAD('a', 1000, 'b') FROM users");
+}
+
+#[test]
+fn refuses_statements_that_are_too_large() {
+    let tables = |count: usize| format!("SELECT 1 FROM a{}", " JOIN a".repeat(count - 1));
+    accept(&tables(61));
+    assert_eq!(refuse(&tables(62)), StatementError::TooManyTables);
+    assert_eq!(refuse(&tables(1400)), StatementError::TooManyTables);
+    let split = format!(
+        "SELECT ({}) FROM a",
+        vec!["(SELECT 1 FROM a)"; 61].join(" + ")
+    );
+    assert_eq!(refuse(&split), StatementError::TooManyTables);
+
+    accept(&format!("SELECT '{}'", "a".repeat(255 * 1024)));
+    assert_eq!(
+        refuse(&format!("SELECT '{}'", "a".repeat(257 * 1024))),
+        StatementError::TooLong
+    );
+}
+
+#[test]
+fn a_refused_mod_says_what_to_write() {
+    assert!(
+        refuse("SELECT id MOD 2 FROM products")
+            .to_string()
+            .contains('%')
+    );
+    accept("SELECT MOD(id, 2), id % 2 FROM products");
 }

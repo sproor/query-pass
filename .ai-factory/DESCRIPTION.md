@@ -52,6 +52,7 @@ It solves two problems:
 
 - Columns holding personal data (names, emails, phones, addresses, tokens) are masked in agent results by default. Columns are chosen by name rules that apply to every database, with exceptions for single columns. Both lists are editable.
 - A masked email looks like `i***@***.com`, a name like `I***`, a phone like `***42`. Addresses, tokens, passwords, computed values and values of unclear origin become `[masked]`.
+- Email addresses are masked by value as well, in every text that an agent receives.
 - Only the user can switch masking off, in the app, for 30 minutes. It then switches itself back on.
 - Masking applies to agents, not to the user's own queries.
 
@@ -94,7 +95,8 @@ Pattern: Explicit Architecture (Technical Layer)
 
 - **Agent read-only access is enforced twice.** The SQL must match an allowlist of read statements, and it runs inside a read-only transaction.
 - **The allowlist fails closed.** Anything the parser cannot fully understand is refused. That includes multiple statements, executable comments (`/*! ... */`), optimizer hints (`/*+ ... */`), `INTO OUTFILE`, `INTO DUMPFILE`, locking reads and functions such as `SLEEP`, `BENCHMARK`, `GET_LOCK` and `LOAD_FILE`.
-- **Masking fails closed.** When the source of a result column cannot be determined and the query touches a masked column, the result column is masked.
+- **Masking fails closed.** When the source of a result column cannot be determined and the query touches a masked column, the result column is masked. Some rare constructs next to a masked column hide the whole result, except literals and `COUNT`.
+- **Views are read through.** A view that calls a function outside the list, or cannot be read, is refused for agents: a stored function can do anything, also in a read-only transaction.
 - **Database errors can carry data.** When a query touches a masked column, the agent gets the error code and a general reason, not the server's own text.
 - **Masking limits accidental exposure; it is not a hard barrier.** An agent can still test a guess in a `WHERE` clause.
 - **The limits cover the MCP server only.** An agent with unrestricted shell access under the user's own account can reach the keyring or run `mysql` itself. The README must say so.

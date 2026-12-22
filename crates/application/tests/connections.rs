@@ -165,6 +165,7 @@ fn column(name: &str, rights: &[Right]) -> Column {
     Column {
         name: name.to_owned(),
         invisible: false,
+        generated: None,
         rights: rights.iter().copied().collect(),
     }
 }

@@ -51,6 +51,7 @@ After cloning, restore the skills with `npx skills install`.
 | `cargo run -p query-pass-testkit --example serve` | Starts two MySQL servers with sample data until Ctrl-C |
 | `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` | Shows what the rules make of an agent's statement |
 | `cargo test --workspace` | Runs all Rust tests; they start their own MySQL |
+| `QUERY_PASS_FUZZ_ROUNDS=15000 QUERY_PASS_FUZZ_SEED=7 cargo test -p query-pass-testkit --test random_queries` | A long comparison of the masking with a real server. Run it on several seeds after a change in `crates/domain/src/masking` |
 | `scripts/check-layers.sh` | Checks the dependency rules from `ARCHITECTURE.md` |
 
 ## Documentation

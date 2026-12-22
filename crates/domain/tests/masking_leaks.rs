@@ -7,7 +7,7 @@ use query_pass_domain::{
     masking::{Analysis, Masking, Rules, Treatment, analyse, decide, error_text},
     result::{ResultColumn, Value},
     schema::Catalog,
-    statement::ReadStatement,
+    statement::{CheckedRead, ReadStatement},
 };
 
 const EMAIL: &str = "ivy@example.com";
@@ -27,8 +27,10 @@ fn structure() -> Catalog {
 
 fn analysis(sql: &str) -> (Analysis, bool) {
     let statement = ReadStatement::parse(sql).unwrap_or_else(|error| panic!("{sql}\n{error}"));
-    let analysis = analyse(&statement, &structure(), Some("app_db"));
-    (analysis, statement.is_explain())
+    let is_explain = statement.is_explain();
+    let read = CheckedRead::new(statement, &structure(), Some("app_db"))
+        .unwrap_or_else(|error| panic!("{sql}\n{error}"));
+    (analyse(&read, &structure()), is_explain)
 }
 
 /// A column about which the server says nothing.
@@ -209,7 +211,7 @@ fn another_number_of_columns_hides_everything() {
         ["[masked]", "[masked]"]
     );
     assert_eq!(
-        answer("SELECT * FROM nothing", &two, "42"),
+        answer("SELECT 1, * FROM users", &two, "42"),
         ["[masked]", "[masked]"]
     );
     let one = masking("SELECT id FROM users", &[silent("a")]);
@@ -263,4 +265,40 @@ fn an_error_never_quotes_a_masked_column() {
         assert!(text.contains("1411"), "{sql}\n{text}");
     }
     assert!(text("SELECT total FROM orders", "the server's words").contains("the server's words"));
+}
+
+#[test]
+fn a_rare_form_next_to_a_masked_column_shows_only_literals() {
+    let three = [silent("a"), silent("b"), silent("c")];
+    let sql = "SELECT 7, o.total, COUNT(*) FROM users u RIGHT JOIN orders o ON u.email = 'x'";
+    assert_eq!(answer(sql, &three, "42"), ["42", "[masked]", "42"]);
+    // Without a masked column nothing changes.
+    let sql = "SELECT 7, o.total, COUNT(*) FROM users u RIGHT JOIN orders o ON u.id = 1";
+    assert_eq!(answer(sql, &three, "42"), ["42"; 3]);
+    // The places are not certain.
+    let sql = "SELECT 7, o.* FROM users u RIGHT JOIN orders o ON u.email = 'x'";
+    let four = [silent("a"), silent("b"), silent("c"), silent("d")];
+    assert_eq!(answer(sql, &four, "42"), ["[masked]"; 4]);
+}
+
+#[test]
+fn an_address_is_hidden_wherever_it_appears() {
+    let one = [silent("x")];
+    let json = r#"{"note": "write to ivy@example.com"}"#;
+
+    assert_eq!(
+        answer("SELECT total FROM orders", &one, EMAIL),
+        ["i***@***.com"]
+    );
+    assert_eq!(
+        answer("SELECT total FROM orders", &one, json),
+        [r#"{"note": "write to i***@***.com"}"#]
+    );
+    assert_eq!(
+        Masking::names(&[silent("'ivy@example.com'")]),
+        ["'i***@***.com'"]
+    );
+    let (analysis, _) = analysis("SELECT total FROM orders");
+    let text = error_text(1, "near 'ivy@example.com'", &analysis, &Rules::default());
+    assert_eq!(text, "MySQL error 1: near 'i***@***.com'");
 }

@@ -1,6 +1,7 @@
 //! What an SQL text is and whether it may run.
 
 mod allowlist;
+mod checked;
 mod dialect;
 mod error;
 mod functions;
@@ -15,10 +16,13 @@ use std::fmt;
 
 use sqlparser::ast::{Query, Statement};
 
-pub(crate) use allowlist::table_ref;
+pub use allowlist::INTRODUCERS;
+pub(crate) use allowlist::{is_introducer, is_typed_literal, table_ref};
+pub(crate) use checked::clean_definition;
+pub use checked::{CheckError, CheckedRead};
 pub use error::{Effect, StatementError};
 pub use functions::ALLOWED_FUNCTIONS;
-pub(crate) use functions::plain_name;
+pub(crate) use functions::{is_allowed as is_allowed_function, plain_name};
 pub use kind::{StatementKind, classify};
 pub use read::ReadStatement;
 pub use split::statement_at;
@@ -56,29 +60,4 @@ pub(crate) fn read_query(statements: &[Statement]) -> Option<&Query> {
         },
         _ => None,
     }
-}
-
-/// The query behind a view, if all of it is understood. Its functions do not matter here: the
-/// definition is only used to find out where values come from.
-///
-/// Call it inside [`parse::on_large_stack`] only.
-pub(crate) fn view_query(definition: &str) -> Option<Query> {
-    let source = parse::Source::read(definition).ok()?;
-    let mut statements = source.statements().ok()?;
-    let query = match (statements.pop(), statements.is_empty()) {
-        (Some(Statement::Query(query)), true) => *query,
-        _ => return None,
-    };
-    let is_known = |problem| {
-        matches!(
-            problem,
-            StatementError::UnknownFunction(_)
-                | StatementError::FunctionSpelling(_)
-                | StatementError::SystemDatabase(_)
-        )
-    };
-    let mut problems = tokens::findings(&source)
-        .into_iter()
-        .chain(allowlist::check(&query).problems);
-    problems.all(is_known).then_some(query)
 }

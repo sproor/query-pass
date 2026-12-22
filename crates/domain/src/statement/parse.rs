@@ -14,7 +14,9 @@ use sqlparser::{
 
 use super::{dialect::MySql, error::StatementError};
 
-const STACK_SIZE: usize = 64 * 1024 * 1024;
+/// The longest chain needs about 70 MiB in a debug build. Memory is taken only as it is used, and
+/// running out of it would end the app.
+const STACK_SIZE: usize = 256 * 1024 * 1024;
 /// Literals, commas and parentheses are not counted: long lists are harmless, long chains are not.
 const MAX_TOKENS: usize = 3000;
 
@@ -67,6 +69,35 @@ impl<'a> Source<'a> {
         })
     }
 
+    /// Leaves out the modifiers of `UPDATE` and `DELETE`, which the parser takes for tables.
+    pub(super) fn without_modifiers(mut self) -> Self {
+        let is_word = |token: &TokenWithSpan, words: &[&str]| match &token.token {
+            Token::Word(word) if word.quote_style.is_none() => words
+                .iter()
+                .any(|known| word.value.eq_ignore_ascii_case(known)),
+            _ => false,
+        };
+        let is_space = |token: &TokenWithSpan| matches!(token.token, Token::Whitespace(_));
+        let Some(start) = self.tokens.iter().position(|token| !is_space(token)) else {
+            return self;
+        };
+        if !is_word(&self.tokens[start], &["UPDATE", "DELETE"]) {
+            return self;
+        }
+        let modifiers = ["LOW_PRIORITY", "QUICK", "IGNORE"];
+        let mut end = start + 1;
+        while let Some(token) = self.tokens.get(end) {
+            if is_word(token, &modifiers) {
+                self.tokens.remove(end);
+            } else if is_space(token) {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        self
+    }
+
     /// Call it inside [`on_large_stack`] only.
     pub(crate) fn statements(&self) -> Result<Vec<Statement>, StatementError> {
         let counted = self
@@ -79,7 +110,8 @@ impl<'a> Source<'a> {
         }
 
         let dialect = MySql::new();
-        let mut parser = Parser::new(&dialect).with_tokens_with_locations(self.tokens.clone());
+        let tokens = self.tokens.iter().cloned().map(without_text).collect();
+        let mut parser = Parser::new(&dialect).with_tokens_with_locations(tokens);
         let statements = parser
             .parse_statements()
             .map_err(|error| StatementError::Unreadable(error.to_string()))?;
@@ -162,6 +194,18 @@ pub(super) fn is_literal(token: &Token) -> bool {
             | Token::HexStringLiteral(_)
             | Token::SingleQuotedByteStringLiteral(_)
     )
+}
+
+/// Empties a string. No rule looks into strings, and the parser writes a backslash in one back in
+/// such a way that the string does not end where it should.
+fn without_text(mut token: TokenWithSpan) -> TokenWithSpan {
+    if let Token::SingleQuotedString(text)
+    | Token::DoubleQuotedString(text)
+    | Token::NationalStringLiteral(text) = &mut token.token
+    {
+        text.clear();
+    }
+    token
 }
 
 fn is_free(token: &Token) -> bool {

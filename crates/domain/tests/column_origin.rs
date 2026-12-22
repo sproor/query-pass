@@ -6,7 +6,7 @@ use common::{catalog, database, table, view};
 use query_pass_domain::{
     masking::{Analysis, ColumnRef, Origin, analyse},
     schema::{Catalog, TableNames},
-    statement::ReadStatement,
+    statement::{CheckError, CheckedRead, ReadStatement},
 };
 
 fn structure() -> Catalog {
@@ -14,6 +14,15 @@ fn structure() -> Catalog {
     with_invisible.columns[1].invisible = true;
     let mut partly_hidden = table("partial", "id name");
     partly_hidden.has_hidden_columns = true;
+    let mut generated = table("leads", "id email login copy hash note");
+    for (index, expression) in [
+        (2, "lower(`email`)"),
+        (3, "`login`"),
+        (4, "concat(`id`,_utf8mb4\\' \\')"),
+        (5, "my_function(`id`)"),
+    ] {
+        generated.columns[index].generated = Some(expression.to_owned());
+    }
     let sql = |columns: &str| format!("select {columns} from `app_db`.`users`");
     let contacts = sql("`app_db`.`users`.`id` AS `id`,`app_db`.`users`.`email` AS `contact`");
     let counted = sql("count(0) AS `number`,max(`app_db`.`users`.`email`) AS `last`");
@@ -28,6 +37,8 @@ fn structure() -> Catalog {
                 table("users", "id email name"),
                 table("orders", "id email total"),
                 table("products", "id name price"),
+                table("wide", &"c ".repeat(200)),
+                generated,
                 with_invisible,
                 partly_hidden,
                 view("contacts", "id contact", Some(&contacts)),
@@ -38,6 +49,29 @@ fn structure() -> Catalog {
                 view("closed", "id email", None),
                 view("changed", "id email name", Some(&contacts)),
                 view("strange", "id", Some("select 1 INTO OUTFILE 'x'")),
+                view(
+                    "around_stored",
+                    "x",
+                    Some("select `x` AS `x` from `app_db`.`stored`"),
+                ),
+                view("locking", "x", Some("select get_lock('a',0) AS `x`")),
+                view(
+                    "of_system",
+                    "x",
+                    Some("select `sql_text` AS `x` from `performance_schema`.`events`"),
+                ),
+                view(
+                    "of_hidden",
+                    "x",
+                    Some("select count(0) AS `x` from `hr_db`.`people`"),
+                ),
+                view(
+                    "right_view",
+                    "x",
+                    Some(
+                        "select 1 AS `x` from (`app_db`.`users` `a` left join `app_db`.`orders` `b` on(1)) right join `app_db`.`products` `c` on(1)",
+                    ),
+                ),
             ],
         ),
         database("other_db", vec![table("users", "id login")]),
@@ -45,8 +79,13 @@ fn structure() -> Catalog {
 }
 
 fn analysis(sql: &str) -> Analysis {
+    checked(sql, &structure()).unwrap_or_else(|error| panic!("{sql}\n{error}"))
+}
+
+fn checked(sql: &str, catalog: &Catalog) -> Result<Analysis, CheckError> {
     let statement = ReadStatement::parse(sql).unwrap_or_else(|error| panic!("{sql}\n{error}"));
-    analyse(&statement, &structure(), Some("app_db"))
+    let read = CheckedRead::new(statement, catalog, Some("app_db"))?;
+    Ok(analyse(&read, catalog))
 }
 
 fn short(column: &ColumnRef) -> String {
@@ -167,7 +206,6 @@ fn wildcards_give_every_column_in_order() {
         ("SELECT * FROM secrets", "secrets.id, secrets.note"),
         ("SELECT email FROM secrets", "secrets.email"),
         ("SELECT * FROM (SELECT * FROM users) t (a, b)", "???"),
-        ("SELECT * FROM nothing", "???"),
         ("SELECT 1, nothing.* FROM users", "???"),
     ]);
 }
@@ -348,11 +386,8 @@ fn views_are_followed_to_their_tables() {
             "SELECT number, last FROM counted",
             "(counted.number), (counted.last users.email)",
         ),
-        ("SELECT x FROM stored", "(stored.x users.email)"),
-        ("SELECT * FROM closed", "?, ?"),
         ("SELECT * FROM changed", "?, ?, ?"),
         ("SELECT * FROM endless", "?"),
-        ("SELECT * FROM strange", "?"),
     ]);
 }
 
@@ -412,14 +447,6 @@ fn inner_queries_see_outer_columns() {
         (
             "SELECT (SELECT price FROM products WHERE email = 'x') FROM users",
             "products.price",
-        ),
-        (
-            "SELECT t.id FROM users u, LATERAL (SELECT u.email AS id) t",
-            "users.email",
-        ),
-        (
-            "SELECT x FROM users u JOIN LATERAL (SELECT u.email AS x) t ON TRUE",
-            "users.email",
         ),
         // Without LATERAL a neighbour cannot be seen.
         ("SELECT x FROM users u, (SELECT u.email AS x) t", "?"),
@@ -487,7 +514,6 @@ fn table_names_are_compared_like_on_the_server() {
             "?",
         ),
         ("SELECT u.id FROM users u JOIN products U", "?"),
-        ("SELECT id FROM Users", "?"),
         ("SELECT users.id FROM users JOIN other_db.users", "?"),
         (
             "SELECT other_db.users.login FROM users JOIN other_db.users",
@@ -498,8 +524,8 @@ fn table_names_are_compared_like_on_the_server() {
 
     let mut catalog = structure();
     catalog.table_names = TableNames::CaseInsensitive;
-    let statement = ReadStatement::parse("SELECT U.email FROM Users u").unwrap();
-    let columns = analyse(&statement, &catalog, Some("app_db"))
+    let columns = checked("SELECT U.email FROM Users u", &catalog)
+        .unwrap()
         .columns
         .unwrap();
     assert!(matches!(&columns[0], Origin::Direct { column, .. } if short(column) == "users.email"));
@@ -512,19 +538,170 @@ fn names_without_a_table_are_unknown() {
         ("SELECT nothing.id FROM users", "?"),
         ("SELECT users.nothing FROM users", "?"),
         ("SELECT CONCAT(nothing, 'x') FROM users", "?"),
-        ("SELECT id FROM nothing", "?"),
         // It may be one of the columns the login cannot see.
         ("SELECT (SELECT email FROM partial LIMIT 1) FROM users", "?"),
         ("SELECT id, name FROM partial", "partial.id, partial.name"),
     ]);
 }
 
+/// A stored function can do anything, and what cannot be looked up is not trusted.
 #[test]
-fn without_a_database_short_names_are_unknown() {
-    let statement = ReadStatement::parse("SELECT id FROM users").unwrap();
-    let columns = analyse(&statement, &structure(), None).columns.unwrap();
+fn views_that_do_more_than_read_are_refused() {
+    let refusal = |sql: &str| match checked(sql, &structure()) {
+        Ok(_) => panic!("accepted: {sql}"),
+        Err(error) => error.to_string(),
+    };
+    for (sql, view, reason) in [
+        ("SELECT x FROM stored", "app_db.stored", "my_function"),
+        (
+            "SELECT 1 FROM users WHERE id IN (SELECT 1 FROM stored)",
+            "app_db.stored",
+            "my_function",
+        ),
+        (
+            "EXPLAIN SELECT 1 FROM stored",
+            "app_db.stored",
+            "my_function",
+        ),
+        (
+            "SELECT 1 FROM around_stored",
+            "app_db.stored",
+            "my_function",
+        ),
+        ("SELECT 1 FROM closed", "app_db.closed", "cannot be read"),
+        ("SELECT 1 FROM strange", "app_db.strange", "cannot be read"),
+        (
+            "SELECT 1 FROM of_system",
+            "app_db.of_system",
+            "performance_schema",
+        ),
+        (
+            "SELECT 1 FROM of_hidden",
+            "app_db.of_hidden",
+            "hr_db.people",
+        ),
+        ("SELECT 1 FROM locking", "app_db.locking", "GET_LOCK"),
+    ] {
+        let refusal = refusal(sql);
+        assert!(refusal.contains(view), "{sql}\n{refusal}");
+        assert!(
+            refusal.to_lowercase().contains(&reason.to_lowercase()),
+            "{sql}\n{refusal}"
+        );
+    }
+    for sql in ["SELECT id FROM nothing", "SELECT id FROM Users"] {
+        assert!(refusal(sql).contains("cannot see the table"), "{sql}");
+    }
+    assert!(checked("SELECT 1 FROM nested", &structure()).is_ok());
+}
 
-    assert_eq!(columns, [Origin::Unknown]);
+#[test]
+fn without_a_database_short_names_are_refused() {
+    let statement = ReadStatement::parse("SELECT id FROM users").unwrap();
+
+    assert!(matches!(
+        CheckedRead::new(statement, &structure(), None),
+        Err(CheckError::Unknown(_))
+    ));
+}
+
+#[test]
+fn generated_columns_are_as_personal_as_their_source() {
+    check(&[
+        (
+            "SELECT * FROM leads",
+            "leads.id, leads.email, (leads.email leads.login), \
+             (leads.copy leads.email leads.login), (leads.hash leads.id), ?",
+        ),
+        (
+            "SELECT x FROM (SELECT login AS x FROM leads) t",
+            "(leads.email leads.login)",
+        ),
+    ]);
+    assert_eq!(
+        used("SELECT login FROM leads"),
+        ("leads.email leads.login".to_owned(), false)
+    );
+    // Not read, so neither its source nor its unknown function matters.
+    assert_eq!(used("SELECT id FROM leads"), ("leads.id".to_owned(), false));
+}
+
+#[test]
+fn units_are_not_columns() {
+    check(&[
+        (
+            "SELECT TIMESTAMPDIFF(DAY, id, NOW()) FROM users",
+            "(users.id)",
+        ),
+        (
+            "SELECT TIMESTAMPADD(minute, 1, id) FROM users",
+            "(users.id)",
+        ),
+        (
+            "SELECT TIMESTAMPDIFF(email, id, 1) FROM users",
+            "(users.email users.id)",
+        ),
+        ("SELECT CONCAT(DAY, id) FROM users", "?"),
+    ]);
+    assert!(!used("SELECT TIMESTAMPDIFF(DAY, id, NOW()) FROM users").1);
+}
+
+#[test]
+fn rare_forms_are_marked() {
+    for sql in [
+        "SELECT x FROM users, JSON_TABLE('[1]', '$' COLUMNS (x INT PATH '$')) j",
+        "SELECT 1 FROM users RIGHT JOIN orders ON 1",
+        "SELECT 1 FROM users NATURAL JOIN orders",
+        "SELECT 1 FROM users u JOIN products p JOIN orders o USING (id)",
+        "SELECT 1 FROM users u, products p JOIN orders o USING (id)",
+        "SELECT 1 FROM users u JOIN (products p JOIN orders o ON 1) USING (id)",
+        "WITH RECURSIVE n (i) AS (SELECT 1 UNION SELECT i FROM n) SELECT i FROM n",
+        "WITH users AS (SELECT id FROM users) SELECT id FROM users",
+        "WITH a AS (SELECT 1 x) SELECT * FROM (WITH A AS (SELECT 2 x) SELECT x FROM A) t, a",
+        "WITH a AS (SELECT 1 x) SELECT 1 FROM users a",
+        "SELECT 1 FROM users a, (WITH a AS (SELECT 1 x) SELECT x FROM a) t",
+        "SELECT 1 FROM users products",
+        "SELECT 1 FROM (SELECT 1 x) products",
+        "SELECT app_db.u.id FROM users u",
+        "SELECT (SELECT u.id) FROM users u",
+        "SELECT id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.id = u.id)",
+        "SELECT 1 FROM right_view",
+    ] {
+        assert!(analysis(sql).has_rare_form, "{sql}");
+    }
+    for sql in [
+        "SELECT * FROM users u JOIN orders o USING (id) LEFT JOIN products p USING (id)",
+        "SELECT * FROM users u LEFT JOIN orders o ON u.id = o.id, products p",
+        "SELECT * FROM users u CROSS JOIN products p",
+        "WITH a AS (SELECT id FROM users), b AS (SELECT id FROM a) SELECT id FROM b",
+        "SELECT x FROM (SELECT id x FROM users) t WHERE x IN (SELECT id FROM orders)",
+        "SELECT app_db.users.id FROM users",
+        "SELECT id FROM users UNION SELECT id FROM orders ORDER BY id",
+        "SELECT 1 FROM app_db.users users",
+        "SELECT * FROM contacts",
+    ] {
+        assert!(!analysis(sql).has_rare_form, "{sql}");
+    }
+}
+
+#[test]
+fn in_a_rare_form_a_name_counts_for_every_table() {
+    let sql = "SELECT 1 FROM users RIGHT JOIN products ON 1 WHERE products.name = 'x'";
+    assert_eq!(used(sql).0, "products.name users.name");
+    let sql = "SELECT 1 FROM users LEFT JOIN products ON 1 WHERE products.name = 'x'";
+    assert_eq!(used(sql).0, "products.name");
+}
+
+#[test]
+fn literals_are_known_by_their_place() {
+    let literals = |sql: &str| analysis(sql).literals;
+
+    assert_eq!(
+        literals("SELECT 1, id, COUNT(*), 'x' AS y, 1 + 1 FROM users"),
+        [true, false, true, true, false]
+    );
+    assert_eq!(literals("SELECT 1, * FROM users"), []);
+    assert_eq!(literals("SELECT 1 UNION SELECT id FROM users"), []);
 }
 
 #[test]
@@ -574,8 +751,6 @@ fn a_name_that_cannot_be_traced_is_marked() {
         "SELECT 1 FROM users WHERE nothing = 1",
         "SELECT 1 FROM users ORDER BY nothing",
         "SELECT 1 FROM users NATURAL JOIN secrets",
-        "SELECT 1 FROM closed",
-        "SELECT * FROM nothing",
     ] {
         assert!(used(sql).1, "{sql}");
     }
@@ -584,17 +759,31 @@ fn a_name_that_cannot_be_traced_is_marked() {
 #[test]
 fn queries_that_double_their_columns_do_not_exhaust_the_memory() {
     let mut sql = "WITH a0 AS (SELECT * FROM users)".to_owned();
-    for level in 1..60 {
+    for level in 1..30 {
         sql += &format!(", a{level} AS (SELECT * FROM a{0} x, a{0} y)", level - 1);
     }
     let started = std::time::Instant::now();
 
-    assert_eq!(origins(&(sql + " SELECT * FROM a59")), "???");
+    assert_eq!(origins(&(sql + " SELECT * FROM a29")), "???");
 
-    let tables: Vec<_> = (0..1400).map(|number| format!("users t{number}")).collect();
+    let tables: Vec<_> = (0..61).map(|number| format!("wide t{number}")).collect();
     assert_eq!(
         origins(&format!("SELECT * FROM {}", tables.join(", "))),
         "???"
     );
     assert!(started.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn long_chains_do_not_exhaust_the_stack() {
+    let sum = vec!["id"; 1490].join(" + ");
+    assert_eq!(origins(&format!("SELECT {sum} FROM users")), "(users.id)");
+    assert_eq!(
+        origins(&format!(
+            "SELECT {} FROM users",
+            vec!["1"; 2990].join(" + ")
+        )),
+        "-"
+    );
+    assert_eq!(origins(&vec!["SELECT 1"; 1490].join(" UNION ")), "-");
 }

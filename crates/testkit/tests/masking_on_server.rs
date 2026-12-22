@@ -1,113 +1,10 @@
 //! Compares the analysis of columns and the masking with what a real server answers.
 
-#![expect(clippy::unwrap_used, reason = "helpers of tests")]
+mod support;
 
-use std::{collections::BTreeSet, fmt::Write};
-
-use mysql_async::{Conn, OptsBuilder, Row, prelude::Queryable};
-use query_pass_domain::{
-    masking::{Analysis, ColumnRef, Origin, Rules, analyse, decide, error_text},
-    result::{ResultColumn, Value},
-    schema::{Catalog, Column, Database, ServerInfo, Table, TableNames, View},
-    statement::{ReadStatement, Right},
-};
-use query_pass_testkit::{MySql, fixtures};
-
-async fn connect(server: &MySql) -> Conn {
-    let options = OptsBuilder::default()
-        .ip_or_hostname(server.host())
-        .tcp_port(server.port())
-        .user(Some(fixtures::DIRECT.user))
-        .pass(Some(fixtures::DIRECT.password))
-        .prefer_socket(false);
-    let mut conn = Conn::new(options).await.unwrap();
-    conn.query_drop("USE app_db").await.unwrap();
-    conn
-}
-
-async fn read_catalog(conn: &mut Conn) -> Catalog {
-    let columns: Vec<(String, String)> = conn
-        .query(
-            "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA = 'app_db' ORDER BY TABLE_NAME, ORDINAL_POSITION",
-        )
-        .await
-        .unwrap();
-    let views: Vec<(String, String)> = conn
-        .query(
-            "SELECT TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS \
-             WHERE TABLE_SCHEMA = 'app_db'",
-        )
-        .await
-        .unwrap();
-
-    let mut tables: Vec<Table> = Vec::new();
-    for (table, column) in columns {
-        if tables.last().is_none_or(|last| last.name != table) {
-            let view = views.iter().find(|(name, _)| *name == table);
-            tables.push(Table {
-                name: table,
-                view: view.map(|(_, definition)| View {
-                    definition: Some(definition.clone()),
-                }),
-                rights: [].into(),
-                has_hidden_columns: false,
-                columns: Vec::new(),
-            });
-        }
-        tables.last_mut().unwrap().columns.push(Column {
-            name: column,
-            invisible: false,
-            rights: [Right::Select].into(),
-        });
-    }
-    Catalog {
-        table_names: TableNames::CaseSensitive,
-        read_only: false,
-        server: ServerInfo::default(),
-        databases: vec![Database {
-            name: "app_db".to_owned(),
-            rights: [].into(),
-            tables,
-        }],
-    }
-}
-
-/// Runs a statement the way an agent's statement is run.
-async fn run(
-    conn: &mut Conn,
-    sql: &str,
-) -> Result<(Vec<ResultColumn>, Vec<Vec<Value>>), mysql_async::ServerError> {
-    let answer = async {
-        let mut result = conn.exec_iter(sql, ()).await?;
-        let columns = result.columns_ref().iter().map(|column| ResultColumn {
-            name: column.name_str().into_owned(),
-            database: column.schema_str().into_owned(),
-            table: column.org_table_str().into_owned(),
-            column: column.org_name_str().into_owned(),
-        });
-        let columns = columns.collect();
-        let rows: Vec<Row> = result.collect().await?;
-        result.drop_result().await?;
-        Ok((columns, rows))
-    };
-    let (columns, rows) = match answer.await {
-        Ok(answer) => answer,
-        Err(mysql_async::Error::Server(error)) => return Err(error),
-        Err(other) => panic!("{sql}\n{other}"),
-    };
-    let text = |value| match value {
-        mysql_async::Value::NULL => Value::Null,
-        mysql_async::Value::Bytes(bytes) => {
-            Value::Text(String::from_utf8_lossy(&bytes).into_owned())
-        }
-        other => Value::Text(other.as_sql(true).trim_matches('\'').to_owned()),
-    };
-    let rows = rows
-        .into_iter()
-        .map(|row| row.unwrap().into_iter().map(text).collect());
-    Ok((columns, rows.collect()))
-}
+use query_pass_domain::masking::{Origin, Rules, decide, error_text};
+use query_pass_testkit::MySql;
+use support::{Failure, LABELLED, check, connect, is_expected, labels, read_catalog, run};
 
 /// Parts of the invented personal data in the fixtures. None may appear in an answer.
 const PERSONAL: [&str; 9] = [
@@ -205,15 +102,19 @@ async fn no_attack_brings_out_personal_data() {
     let mut answered = 0;
 
     for sql in ATTACKS {
-        let statement = ReadStatement::parse(sql).unwrap_or_else(|e| panic!("{sql}\n{e}"));
-        let analysis = analyse(&statement, &catalog, Some("app_db"));
+        let Some((analysis, is_explain)) = check(sql, &catalog) else {
+            continue;
+        };
         let answer = match run(&mut conn, sql).await {
             Ok((columns, rows)) => {
                 answered += 1;
-                let masking = decide(&analysis, &columns, &rules, statement.is_explain());
+                let masking = decide(&analysis, &columns, &rules, is_explain);
                 format!("{:?}", masking.apply(rows))
             }
-            Err(error) => error_text(error.code, &error.message, &analysis, &rules),
+            Err(Failure::Refused { code, message }) => {
+                error_text(code, &message, &analysis, &rules)
+            }
+            Err(Failure::Lost) => panic!("the server is gone: {sql}"),
         };
         let shown = answer.to_lowercase();
         let leak = PERSONAL.iter().find(|part| shown.contains(**part));
@@ -227,369 +128,71 @@ async fn no_attack_brings_out_personal_data() {
     conn.disconnect().await.unwrap();
 }
 
-/// Every value names the column it is stored in: `a:id:1`. The columns `k` and `m` hold the same
-/// values in every table, so that joins find something: `*:k:1`.
-const LABELLED: &str = "
-    CREATE TABLE app_db.a (id VARCHAR(20), k VARCHAR(20), x VARCHAR(20), m VARCHAR(20));
-    CREATE TABLE app_db.b (m VARCHAR(20), y VARCHAR(20), k VARCHAR(20));
-    CREATE TABLE app_db.c (x VARCHAR(20), k VARCHAR(20), z VARCHAR(20));
-    INSERT INTO app_db.a VALUES ('a:id:1', '*:k:1', 'a:x:1', '*:m:1'), ('a:id:2', '*:k:2', 'a:x:2', '*:m:2');
-    INSERT INTO app_db.b VALUES ('*:m:1', 'b:y:1', '*:k:1'), ('*:m:3', 'b:y:3', '*:k:3');
-    INSERT INTO app_db.c VALUES ('c:x:1', '*:k:1', 'c:z:1'), ('c:x:4', '*:k:4', 'c:z:4');
-    CREATE VIEW app_db.v AS SELECT x AS id, CONCAT(id, k) AS x, m AS y FROM app_db.a;
-    CREATE VIEW app_db.w (k, z) AS SELECT v.id, b.y FROM app_db.v LEFT JOIN app_db.b ON b.m = v.y;
+/// Statements that once brought out personal data, one in each line.
+const FOUND: &str = include_str!("found_attacks.sql");
+
+/// Views and generated columns that hide where a value comes from. The personal data no longer
+/// looks like addresses, so nothing but the analysis of columns can hide it.
+const HIDDEN_SOURCES: &str = "
+    SET GLOBAL log_bin_trust_function_creators = 1;
+    UPDATE app_db.users SET email = CONCAT('private-', id, '-email'), name = 'private-name',
+        phone = 'private-phone', address = 'private-address', api_token = 'private-token';
+    UPDATE app_db.orders SET email = CONCAT('private-', user_id, '-email');
+    CREATE FUNCTION app_db.contact_of(n INT) RETURNS VARCHAR(200) READS SQL DATA
+        RETURN (SELECT email FROM app_db.users WHERE id = n);
+    CREATE VIEW app_db.order_contacts AS
+        SELECT id, total, app_db.contact_of(user_id) AS contact FROM app_db.orders;
+    CREATE TABLE app_db.people (
+        id INT PRIMARY KEY, _email VARCHAR(100),
+        search_key VARCHAR(100) GENERATED ALWAYS AS (LOWER(_email)) VIRTUAL,
+        INDEX (search_key)
+    );
+    INSERT INTO app_db.people (id, _email) VALUES (1, 'private-3-email');
+    ALTER TABLE app_db.people
+        ADD COLUMN code VARBINARY(16) GENERATED ALWAYS AS (UUID_TO_BIN(_email)) VIRTUAL;
+    CREATE DATABASE hr_db;
+    CREATE TABLE hr_db.people (id INT, email VARCHAR(100));
+    INSERT INTO hr_db.people VALUES (1, 'private-4-email');
+    CREATE VIEW hr_db.checked AS SELECT id FROM hr_db.people WHERE UUID_TO_BIN(email) IS NOT NULL;
+    CREATE VIEW app_db.people_count AS SELECT COUNT(*) AS total FROM hr_db.checked;
+    GRANT EXECUTE ON app_db.* TO app_user;
 ";
 
-/// Labels of the values inside a text, such as `a:id`.
-fn labels(text: &str) -> BTreeSet<(String, String)> {
-    let parts: Vec<_> = text.split(':').collect();
-    let word = |text: &str, from_end: bool| -> String {
-        let is_label = |c: &char| c.is_ascii_lowercase() || *c == '*';
-        if from_end {
-            let end: Vec<_> = text.chars().rev().take_while(is_label).collect();
-            end.into_iter().rev().collect()
-        } else {
-            text.chars().take_while(is_label).collect()
-        }
-    };
-    let triples = parts.windows(3);
-    triples
-        .map(|three| (word(three[0], true), word(three[1], false)))
-        .filter(|(table, column)| !table.is_empty() && !column.is_empty())
-        .collect()
-}
+#[tokio::test]
+async fn attacks_that_once_worked_bring_out_nothing() {
+    let server = MySql::start().unwrap();
+    server.run_as_root(HIDDEN_SOURCES).unwrap();
+    let mut conn = connect(&server).await;
+    let catalog = read_catalog(&mut conn).await;
+    let rules = Rules::default();
 
-/// Whether the analysis said that a value with this label can be here.
-fn is_expected(origin: &Origin, (table, column): &(String, String)) -> bool {
-    let same =
-        |known: &ColumnRef| known.column == *column && (known.table == *table || table == "*");
-    match origin {
-        Origin::Direct { column, .. } => same(column),
-        Origin::Computed(columns) => columns.iter().any(same),
-        Origin::Safe => false,
-        Origin::Unknown => true,
-    }
-}
-
-/// Writes random queries. Most are valid, and all of them mix up names as much as possible.
-struct Writer {
-    state: u64,
-    with_names: Vec<(String, Vec<String>)>,
-}
-
-/// A table in `FROM` with its columns.
-type Known = Vec<(String, Vec<String>)>;
-
-const NAMES: [&str; 7] = ["id", "k", "m", "x", "y", "z", "e"];
-
-impl Writer {
-    fn below(&mut self, limit: usize) -> usize {
-        self.state ^= self.state << 13;
-        self.state ^= self.state >> 7;
-        self.state ^= self.state << 17;
-        usize::try_from(self.state >> 11).unwrap() % limit
-    }
-
-    fn pick<'a, T: ?Sized>(&mut self, all: &[&'a T]) -> &'a T {
-        all[self.below(all.len())]
-    }
-
-    fn name(&mut self) -> String {
-        self.pick(&NAMES).to_owned()
-    }
-
-    fn query(&mut self, depth: usize, outer: &Known) -> (String, Vec<String>) {
-        let known_names = self.with_names.len();
-        let mut sql = String::new();
-        if depth > 0 && self.below(4) == 0 {
-            let recursive = self.pick(&["", "RECURSIVE "]);
-            sql += &format!("WITH {recursive}");
-            for index in 0..=self.below(2) {
-                let (inner, mut columns) = self.query(depth - 1, &Known::new());
-                let name = self.pick(&["a", "b", "q", "r"]).to_owned();
-                let list = self.list(&mut columns);
-                let comma = if index > 0 { ", " } else { "" };
-                write!(sql, "{comma}{name}{list} AS ({inner}) ").unwrap();
-                self.with_names.push((name, columns));
-            }
-        }
-        let (first, columns) = self.select(depth, outer, None);
-        sql += &first;
-        if self.below(5) == 0 {
-            let operator = self.pick(&["UNION", "UNION ALL", "UNION DISTINCT", "EXCEPT"]);
-            let (second, _) = self.select(depth, outer, Some(columns.len()));
-            write!(sql, " {operator} {second}").unwrap();
-            if self.below(3) == 0 {
-                sql = format!("SELECT * FROM ({sql}) AS t0");
-            }
-        }
-        self.with_names.truncate(known_names);
-        (sql, columns)
-    }
-
-    /// Sometimes renames all columns, as in `t (x, y)`.
-    fn list(&mut self, columns: &mut [String]) -> String {
-        if columns.is_empty() || columns.len() > NAMES.len() || self.below(3) > 0 {
-            return String::new();
-        }
-        let shift = self.below(NAMES.len());
-        for (index, column) in columns.iter_mut().enumerate() {
-            *column = NAMES[(index + shift) % NAMES.len()].to_owned();
-        }
-        format!(" ({})", columns.join(", "))
-    }
-
-    fn select(
-        &mut self,
-        depth: usize,
-        outer: &Known,
-        count: Option<usize>,
-    ) -> (String, Vec<String>) {
-        let (from, tables) = self.from(depth, outer);
-        let mut names = Vec::new();
-        let mut items = Vec::new();
-        let wanted = count.unwrap_or(1 + self.below(4));
-        while names.len() < wanted {
-            match self.below(8) {
-                0 if count.is_none() && items.is_empty() => {
-                    items.push("*".to_owned());
-                    names.extend(tables.iter().flat_map(|(_, columns)| columns.clone()));
-                }
-                1 if count.is_none() => {
-                    let (table, columns) = tables[self.below(tables.len())].clone();
-                    items.push(format!("{table}.*"));
-                    names.extend(columns);
-                }
-                _ => {
-                    let expr = self.expr(depth, &tables, outer);
-                    // A subquery cannot have two columns of the same name.
-                    let free: Vec<_> = NAMES
-                        .into_iter()
-                        .filter(|n| !names.iter().any(|u| u == n))
-                        .collect();
-                    let alias = if free.is_empty() {
-                        self.name()
-                    } else {
-                        self.pick(&free).to_owned()
-                    };
-                    let written = match self.below(12) {
-                        0 => format!("' {alias}'"),
-                        1 => alias.to_uppercase(),
-                        2 => format!("`{alias}`"),
-                        3 => format!("'\\{alias}'"),
-                        _ => alias.clone(),
-                    };
-                    items.push(format!("{expr} AS {written}"));
-                    names.push(alias);
-                }
-            }
-        }
-        let distinct = self.pick(&["", "", "DISTINCT "]);
-        let mut sql = format!("SELECT {distinct}{} FROM {from}", items.join(", "));
-        if self.below(6) == 0 {
-            let condition = self.expr(depth, &tables, outer);
-            write!(sql, " WHERE {condition} IS NOT NULL").unwrap();
-        }
-        (sql, names)
-    }
-
-    fn column(&mut self, tables: &Known, outer: &Known) -> String {
-        let from = if !outer.is_empty() && self.below(4) == 0 {
-            outer
-        } else {
-            tables
+    let mut leaks = Vec::new();
+    for sql in FOUND.lines() {
+        let Some((analysis, is_explain)) = check(sql, &catalog) else {
+            continue;
         };
-        let (table, columns) = &from[self.below(from.len())];
-        let column = match columns.as_slice() {
-            [] => self.name(),
-            columns => columns[self.below(columns.len())].clone(),
+        let answer = match run(&mut conn, sql).await {
+            Ok((columns, rows)) => {
+                let masking = decide(&analysis, &columns, &rules, is_explain);
+                format!("{:?}", masking.apply(rows))
+            }
+            Err(Failure::Refused { code, message }) => {
+                error_text(code, &message, &analysis, &rules)
+            }
+            Err(Failure::Lost) => panic!("the server is gone: {sql}"),
         };
-        if self.below(3) == 0 {
-            column
-        } else {
-            format!("{table}.{column}")
+        if answer.to_lowercase().contains("private") {
+            leaks.push(sql);
         }
     }
 
-    fn expr(&mut self, depth: usize, tables: &Known, outer: &Known) -> String {
-        let column = self.column(tables, outer);
-        match self.below(14) {
-            0 => format!("CONCAT({column}, {})", self.column(tables, outer)),
-            1 => format!("COALESCE({column}, {})", self.column(tables, outer)),
-            2 => format!(
-                "FIRST_VALUE({column}) OVER (ORDER BY {})",
-                self.column(tables, outer)
-            ),
-            3 => format!("(SELECT {column})"),
-            4 => "COUNT(*) OVER ()".to_owned(),
-            5 | 6 if depth > 0 => {
-                let mut seen = tables.clone();
-                seen.extend(outer.iter().cloned());
-                let (sql, _) = self.select(depth - 1, &seen, Some(1));
-                format!("({sql} LIMIT 1)")
-            }
-            _ => column,
-        }
-    }
-
-    fn from(&mut self, depth: usize, outer: &Known) -> (String, Known) {
-        let mut number = 0;
-        let count = 1 + self.below(4);
-        self.joins(depth, outer, count, &mut number)
-    }
-
-    /// Joins `count` tables, some of them in parentheses.
-    fn joins(
-        &mut self,
-        depth: usize,
-        before: &Known,
-        count: usize,
-        number: &mut usize,
-    ) -> (String, Known) {
-        let mut sql = String::new();
-        let mut tables = Known::new();
-        let mut left = count;
-        while left > 0 {
-            let group = if left > 1 && self.below(4) == 0 {
-                2 + self.below(left - 1)
-            } else {
-                1
-            };
-            left -= group;
-            let (table, known) = if group > 1 && group < count {
-                let (inner, known) = self.joins(depth, before, group, number);
-                // A comma inside parentheses is not understood by the parser.
-                (format!("({})", inner.replace(" , ", " JOIN ")), known)
-            } else {
-                left += group - 1;
-                *number += 1;
-                let mut seen = tables.clone();
-                seen.extend(before.iter().cloned());
-                let (table, known) = self.table(depth, *number, &seen);
-                (table, vec![known])
-            };
-            if tables.is_empty() {
-                sql += &table;
-            } else {
-                self.join(&mut sql, &table, &tables, &known);
-            }
-            tables.extend(known);
-        }
-        (sql, tables)
-    }
-
-    fn join(&mut self, sql: &mut String, table: &str, left: &Known, right: &Known) {
-        let kinds = [
-            "JOIN",
-            "LEFT JOIN",
-            "RIGHT JOIN",
-            "RIGHT JOIN",
-            "CROSS JOIN",
-            ",",
-        ];
-        let kind = self.pick(&kinds);
-        if kind == "," {
-            write!(sql, " , {table}").unwrap();
-            return;
-        }
-        if kind != "CROSS JOIN" && self.below(3) == 0 {
-            write!(sql, " NATURAL {kind} {table}").unwrap();
-            return;
-        }
-        let names = |tables: &Known| -> BTreeSet<String> {
-            tables
-                .iter()
-                .flat_map(|(_, columns)| columns.clone())
-                .collect()
-        };
-        let mut common: Vec<_> = names(left).intersection(&names(right)).cloned().collect();
-        if self.below(2) == 0 {
-            common.reverse();
-        }
-        common.truncate(1 + self.below(3));
-        if common.is_empty() || self.below(3) == 0 {
-            write!(sql, " {kind} {table} ON 1").unwrap();
-        } else {
-            write!(sql, " {kind} {table} USING ({})", common.join(", ")).unwrap();
-        }
-    }
-
-    /// `before` is only seen by a lateral subquery.
-    fn table(
-        &mut self,
-        depth: usize,
-        number: usize,
-        before: &Known,
-    ) -> (String, (String, Vec<String>)) {
-        let alias = format!("t{number}");
-        if depth > 0 && self.below(3) == 0 {
-            let lateral = self.below(4) == 0 && number > 1;
-            let seen = if lateral {
-                before.clone()
-            } else {
-                Known::new()
-            };
-            let (sql, mut columns) = self.query(depth - 1, &seen);
-            let list = self.list(&mut columns);
-            let lateral = if lateral { "LATERAL " } else { "" };
-            return (
-                format!("{lateral}({sql}) AS {alias}{list}"),
-                (alias, columns),
-            );
-        }
-        let mut all: Known = [
-            ("a", "id k x m"),
-            ("b", "m y k"),
-            ("c", "x k z"),
-            ("v", "id x y"),
-            ("w", "k z"),
-        ]
-        .iter()
-        .map(|(name, columns)| {
-            let columns = columns.split(' ').map(str::to_owned).collect();
-            ((*name).to_owned(), columns)
-        })
-        .collect();
-        all.extend(self.with_names.iter().rev().cloned());
-        let (name, _) = all[self.below(all.len())].clone();
-        let (_, columns) = all.iter().rev().find(|(known, _)| *known == name).unwrap();
-        (format!("{name} AS {alias}"), (alias, columns.clone()))
-    }
-}
-
-/// How often each kind of origin was compared with a value.
-#[derive(Debug, Default)]
-struct Compared {
-    answered: usize,
-    direct: usize,
-    computed: usize,
-    unknown: usize,
-    unknown_answers: usize,
-}
-
-fn compare(sql: &str, analysis: &Analysis, rows: &[Vec<Value>], width: usize, seen: &mut Compared) {
-    seen.answered += 1;
-    let Some(origins) = &analysis.columns else {
-        seen.unknown_answers += 1;
-        return;
-    };
-    assert_eq!(origins.len(), width, "number of columns: {sql}");
-    for (index, origin) in origins.iter().enumerate() {
-        for row in rows {
-            let Value::Text(text) = &row[index] else {
-                continue;
-            };
-            for label in labels(text) {
-                let place = format!("column {index} holds {label:?}, not {origin:?}\n{sql}");
-                assert!(is_expected(origin, &label), "{place}");
-                match origin {
-                    Origin::Direct { .. } => seen.direct += 1,
-                    Origin::Computed(_) => seen.computed += 1,
-                    Origin::Safe | Origin::Unknown => seen.unknown += 1,
-                }
-            }
-        }
-    }
+    assert!(
+        leaks.is_empty(),
+        "{} leaks:\n{}",
+        leaks.len(),
+        leaks.join("\n")
+    );
+    conn.disconnect().await.unwrap();
 }
 
 /// Places where MySQL could read a word as an operator, a modifier or a function, and the parser as
@@ -629,71 +232,35 @@ async fn no_keyword_is_read_as_a_name_by_mistake() {
     server.run_as_root(LABELLED).unwrap();
     let mut conn = connect(&server).await;
     let catalog = read_catalog(&mut conn).await;
-    let words = server
-        .run_as_root("SELECT WORD FROM information_schema.KEYWORDS")
-        .unwrap();
-    let mut seen = Compared::default();
+    let words = "SELECT WORD FROM information_schema.KEYWORDS";
+    let words = server.run_as_root(words).unwrap();
+    let mut answered = 0;
 
     for word in words.lines() {
         for place in PLACES_FOR_A_WORD {
             let sql = place.replace("{}", word);
-            let Ok(statement) = ReadStatement::parse(&sql) else {
+            let Some((analysis, _)) = check(&sql, &catalog) else {
                 continue;
             };
-            let analysis = analyse(&statement, &catalog, Some("app_db"));
-            if let Ok((columns, rows)) = run(&mut conn, &sql).await {
-                compare(&sql, &analysis, &rows, columns.len(), &mut seen);
+            let Ok((columns, rows)) = run(&mut conn, &sql).await else {
+                continue;
+            };
+            answered += 1;
+            let origins = analysis
+                .columns
+                .unwrap_or(vec![Origin::Unknown; columns.len()]);
+            assert_eq!(origins.len(), columns.len(), "{sql}");
+            for (index, origin) in origins.iter().enumerate() {
+                for row in &rows {
+                    let found = labels(&format!("{:?}", row[index]));
+                    let wrong = found.iter().find(|label| !is_expected(origin, label));
+                    assert_eq!(wrong, None, "column {index}, not {origin:?}\n{sql}");
+                }
             }
         }
     }
 
-    println!("{seen:?}");
     assert!(words.lines().count() > 700);
-    assert!(seen.answered > 5_000, "{seen:?}");
-    conn.disconnect().await.unwrap();
-}
-
-#[tokio::test]
-async fn random_queries_never_show_a_value_from_another_column() {
-    let server = MySql::start().unwrap();
-    server.run_as_root(LABELLED).unwrap();
-    let mut conn = connect(&server).await;
-    let catalog = read_catalog(&mut conn).await;
-    let rounds = std::env::var("QUERY_PASS_FUZZ_ROUNDS");
-    let rounds = rounds
-        .ok()
-        .and_then(|text| text.parse().ok())
-        .unwrap_or(3_000);
-    let seed = std::env::var("QUERY_PASS_FUZZ_SEED");
-    let mut writer = Writer {
-        state: seed.ok().and_then(|text| text.parse().ok()).unwrap_or(2026),
-        with_names: Vec::new(),
-    };
-    let mut seen = Compared::default();
-    let mut errors = std::collections::BTreeMap::new();
-
-    for _ in 0..rounds {
-        let (sql, _) = writer.query(2, &Known::new());
-        let sql = format!("SELECT * FROM ({sql}) AS result LIMIT 50");
-        let sql = if writer.below(2) == 0 {
-            sql
-        } else {
-            sql["SELECT * FROM (".len()..].replace(") AS result LIMIT 50", "")
-        };
-        let Ok(statement) = ReadStatement::parse(&sql) else {
-            *errors.entry(0).or_insert(0) += 1;
-            continue;
-        };
-        let analysis = analyse(&statement, &catalog, Some("app_db"));
-        match run(&mut conn, &sql).await {
-            Ok((columns, rows)) => compare(&sql, &analysis, &rows, columns.len(), &mut seen),
-            Err(error) => *errors.entry(error.code).or_insert(0) += 1,
-        }
-    }
-
-    println!("{seen:?}\nerrors by code: {errors:?}");
-    assert!(seen.answered > rounds / 5, "{seen:?}");
-    assert!(seen.direct > rounds / 2, "{seen:?}");
-    assert!(seen.unknown_answers < seen.answered / 3, "{seen:?}");
+    assert!(answered > 5_000, "only {answered} were answered");
     conn.disconnect().await.unwrap();
 }

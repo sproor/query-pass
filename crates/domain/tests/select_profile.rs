@@ -408,3 +408,22 @@ fn a_tunnel_cannot_be_an_option_of_ssh() {
         assert!(through(tunnel).is_ok(), "{tunnel}");
     }
 }
+
+#[test]
+fn the_same_question_is_not_asked_twice() {
+    let mut lower = catalog(vec![database("app_db", vec![table("users", "id")])]);
+    lower.table_names = query_pass_domain::schema::TableNames::CaseInsensitive;
+    let upper = catalog(vec![database("App_db", vec![table("users", "id")])]);
+    let profiles = [profile("lower", Prod, lower), profile("upper", Prod, upper)];
+    let answer = |database| {
+        choose_as(
+            Caller::User,
+            "SELECT * FROM users",
+            Some(database),
+            &profiles,
+        )
+    };
+
+    assert_eq!(answer("App_db"), chosen("upper", Some("App_db")));
+    assert_eq!(answer("app_db"), chosen("lower", Some("app_db")));
+}

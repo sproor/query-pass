@@ -4,12 +4,15 @@ use std::{collections::HashSet, ops::ControlFlow};
 
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
-    Assignment, AssignmentTarget, Delete, FromTable, Insert, ObjectName, ObjectNamePart,
-    ObjectType, OnInsert, Query, SetExpr, Statement, TableFactor, TableObject, TableWithJoins,
-    Update, Visit, visit_relations,
+    AlterTableOperation, Assignment, AssignmentTarget, CreateTableLikeKind, Delete, Expr,
+    FromTable, Insert, ObjectName, ObjectNamePart, ObjectType, OnInsert, RenameTableNameKind,
+    SetExpr, Statement, TableFactor, TableObject, TableWithJoins, Update, visit_expressions,
 };
 
-use super::{TableRef, allowlist::table_ref};
+use super::{
+    TableRef,
+    allowlist::{Walker, table_ref},
+};
 
 /// A right on a table, named as in `GRANT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -39,6 +42,8 @@ pub enum Warning {
     NoWhere,
     Drop,
     Truncate,
+    /// An executable comment, which the server runs and the app does not read.
+    HiddenCode,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -56,30 +61,54 @@ impl Change {
         }
     }
 
-    fn warn(mut self, warning: Warning) -> Self {
-        self.warnings.push(warning);
+    pub(super) fn warn(mut self, warning: Warning) -> Self {
+        if !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
+        self
+    }
+
+    /// Adds `SELECT` for everything the walker has found.
+    fn reading(self, walker: Walker) -> Self {
+        let read = walker.findings.tables.into_iter().map(|table| Need {
+            right: Right::Select,
+            table,
+        });
+        self.and(Self::new(read.collect()))
+    }
+
+    fn and(mut self, other: Self) -> Self {
+        self.needs = self.needs.zip(other.needs).map(|(mut needs, other)| {
+            for need in other {
+                if !needs.contains(&need) {
+                    needs.push(need);
+                }
+            }
+            needs
+        });
         self
     }
 }
 
-pub(super) fn analyse(statement: &Statement) -> Change {
+/// `walker` has seen nothing yet, except names from a `WITH` around the statement.
+pub(super) fn analyse(statement: &Statement, mut walker: Walker) -> Change {
     match statement {
-        // `WITH ... UPDATE` and `WITH ... DELETE`
         Statement::Query(query) => match query.body.as_ref() {
+            // `WITH ... UPDATE` and `WITH ... DELETE`
             SetExpr::Insert(inner) | SetExpr::Update(inner) | SetExpr::Delete(inner) => {
-                let mut change = analyse(inner);
-                if let Some(needs) = &mut change.needs {
-                    let with_names = with_names(query);
-                    needs.extend(reads(query.as_ref(), needs));
-                    needs.retain(|need| !is_with_name(&need.table, &with_names));
+                if let Some(with) = &query.with {
+                    walker.with(with);
                 }
-                change
+                analyse(inner, walker)
             }
-            _ => Change::new(reads(query.as_ref(), &[])),
+            _ => {
+                walker.query(query);
+                Change::new(Vec::new()).reading(walker)
+            }
         },
-        Statement::Insert(insert) => self::insert(insert),
-        Statement::Update(update) => self::update(update),
-        Statement::Delete(delete) => self::delete(delete),
+        Statement::Insert(insert) => self::insert(insert, walker),
+        Statement::Update(update) => self::update(update, walker),
+        Statement::Delete(delete) => self::delete(delete, walker),
         Statement::Truncate(truncate) => {
             let names = truncate.table_names.iter().map(|target| &target.name);
             on_tables(names, &[Right::Drop]).warn(Warning::Truncate)
@@ -100,27 +129,58 @@ pub(super) fn analyse(statement: &Statement) -> Change {
         Statement::DropFunction(_)
         | Statement::DropProcedure { .. }
         | Statement::DropTrigger(_) => Change::default().warn(Warning::Drop),
-        Statement::CreateTable(table) => with_reads(&table.name, Right::Create, statement),
-        Statement::CreateView(view) => with_reads(&view.name, Right::CreateView, statement),
+        Statement::CreateTable(table) => {
+            if let Some(query) = &table.query {
+                walker.query(query);
+            }
+            if let Some(
+                CreateTableLikeKind::Plain(like) | CreateTableLikeKind::Parenthesized(like),
+            ) = &table.like
+            {
+                walker.table_name(&like.name);
+            }
+            on_tables([&table.name], &[Right::Create]).reading(walker)
+        }
+        Statement::CreateView(view) => {
+            walker.query(&view.query);
+            let rights: &[_] = if view.or_replace {
+                &[Right::CreateView, Right::Drop]
+            } else {
+                &[Right::CreateView]
+            };
+            on_tables([&view.name], rights).reading(walker)
+        }
         Statement::CreateIndex(index) => on_tables([&index.table_name], &[Right::Index]),
-        Statement::AlterTable(alter) => on_tables([&alter.name], &[Right::Alter]),
-        Statement::RenameTable(renames) => {
-            let mut change = on_tables(
-                renames.iter().map(|rename| &rename.old_name),
-                &[Right::Alter, Right::Drop],
-            );
-            let new_names = renames.iter().map(|rename| &rename.new_name);
-            let created = on_tables(new_names, &[Right::Create]);
-            if let (Some(needs), Some(created)) = (&mut change.needs, created.needs) {
-                needs.extend(created);
+        Statement::AlterTable(alter) => {
+            let mut change = on_tables([&alter.name], &[Right::Alter]);
+            for operation in &alter.operations {
+                match operation {
+                    AlterTableOperation::DropColumn { .. }
+                    | AlterTableOperation::DropPartitions { .. } => {
+                        change = change.warn(Warning::Drop);
+                    }
+                    AlterTableOperation::RenameTable {
+                        table_name: RenameTableNameKind::As(name) | RenameTableNameKind::To(name),
+                    } => {
+                        change = change
+                            .and(on_tables([&alter.name], &[Right::Drop]))
+                            .and(on_tables([name], &[Right::Create]));
+                    }
+                    _ => {}
+                }
             }
             change
+        }
+        Statement::RenameTable(renames) => {
+            let old = renames.iter().map(|rename| &rename.old_name);
+            let new = renames.iter().map(|rename| &rename.new_name);
+            on_tables(old, &[Right::Alter, Right::Drop]).and(on_tables(new, &[Right::Create]))
         }
         _ => Change::default(),
     }
 }
 
-fn insert(insert: &Insert) -> Change {
+fn insert(insert: &Insert, mut walker: Walker) -> Change {
     let TableObject::TableName(name) = &insert.table else {
         return Change::default();
     };
@@ -128,80 +188,101 @@ fn insert(insert: &Insert) -> Change {
     if insert.replace_into {
         rights.push(Right::Delete);
     }
-    if matches!(insert.on, Some(OnInsert::DuplicateKeyUpdate(_))) {
+    if let Some(source) = &insert.source {
+        walker.query(source);
+    }
+    walker.exprs(values(&insert.assignments));
+    if let Some(OnInsert::DuplicateKeyUpdate(assignments)) = &insert.on {
         rights.push(Right::Update);
+        walker.exprs(values(assignments));
     }
-    let mut change = on_tables([name], &rights);
-    if let (Some(needs), Some(source)) = (&mut change.needs, &insert.source) {
-        needs.extend(reads(source.as_ref(), &[]));
-    }
-    change
+    on_tables([name], &rights).reading(walker)
 }
 
-fn update(update: &Update) -> Change {
+fn update(update: &Update, mut walker: Walker) -> Change {
     let named = named_tables(std::slice::from_ref(&update.table));
+    let assigned = assigned(&update.assignments);
     let targets: Vec<_> = named
         .iter()
-        .filter(|(name, _)| match assigned(&update.assignments) {
+        .filter(|(name, _)| match &assigned {
             Some(qualifiers) => qualifiers.contains(&name.to_lowercase()),
             None => true,
         })
         .map(|(_, table)| table.clone())
+        .filter(|table| table.database.is_some() || !walker.with_names.contains(&table.name))
         .collect();
 
-    let reads_target = update.selection.is_some() || named.len() > 1;
-    let change = change_of_rows(update, targets, Right::Update, reads_target);
+    walker.exprs(values(&update.assignments));
+    walker.exprs(&update.selection);
+    walker.exprs(update.order_by.iter().map(|order| &order.expr));
+    let reads_target = update.selection.is_some()
+        || named.len() > 1
+        || values(&update.assignments).any(names_a_column);
+    if reads_target {
+        walker.table_with_joins(&update.table);
+    }
+
+    let change = on_rows(targets, Right::Update).reading(walker);
     match update.selection {
         Some(_) => change,
         None => change.warn(Warning::NoWhere),
     }
 }
 
-fn delete(delete: &Delete) -> Change {
+fn delete(delete: &Delete, mut walker: Walker) -> Change {
     let (FromTable::WithFromKeyword(from) | FromTable::WithoutKeyword(from)) = &delete.from;
     let using = delete.using.as_deref().unwrap_or_default();
-    let named = named_tables(from.iter().chain(using));
-    // `DELETE a FROM a JOIN b` changes `a` only, `DELETE FROM a USING a JOIN b` the same.
-    let targets: Option<Vec<_>> = if !delete.tables.is_empty() {
-        delete
-            .tables
-            .iter()
-            .map(|name| behind_alias(name, &named))
-            .collect()
-    } else if !using.is_empty() {
-        let targets = named_tables(from);
-        Some(targets.into_iter().map(|(_, table)| table).collect())
+    // `DELETE a FROM a JOIN b` and `DELETE FROM a USING a JOIN b` change `a` only. The name can be
+    // an alias of the tables behind it.
+    let (read, targets) = if !using.is_empty() {
+        let named = named_tables(using);
+        let from = named_tables(from).into_iter();
+        let targets: Option<Vec<_>> = from.map(|(_, table)| behind_alias(table, &named)).collect();
+        (using, targets)
+    } else if !delete.tables.is_empty() {
+        let named = named_tables(from);
+        let names = delete.tables.iter();
+        let targets = names.map(|name| behind_alias(table_ref(name)?, &named));
+        (from.as_slice(), targets.collect())
     } else {
-        Some(named.iter().map(|(_, table)| table.clone()).collect())
-    };
-    let Some(targets) = targets else {
-        return Change::default();
+        let targets = named_tables(from).into_iter().map(|(_, table)| table);
+        (from.as_slice(), Some(targets.collect()))
     };
 
-    let reads_target = delete.selection.is_some() || named.len() > 1;
-    let change = change_of_rows(delete, targets, Right::Delete, reads_target);
+    walker.exprs(&delete.selection);
+    walker.exprs(delete.order_by.iter().map(|order| &order.expr));
+    let joins = read.len() > 1 || read.iter().any(|table| !table.joins.is_empty());
+    if delete.selection.is_some() || joins {
+        for table in read {
+            walker.table_with_joins(table);
+        }
+    }
+
+    let change = match targets {
+        Some(targets) => on_rows(targets, Right::Delete).reading(walker),
+        None => Change::default(),
+    };
     match delete.selection {
         Some(_) => change,
         None => change.warn(Warning::NoWhere),
     }
 }
 
-fn change_of_rows(
-    statement: &impl Visit,
-    targets: Vec<TableRef>,
-    right: Right,
-    reads_target: bool,
-) -> Change {
-    let mut needs: Vec<_> = targets
-        .iter()
-        .map(|table| Need {
-            right,
-            table: table.clone(),
-        })
-        .collect();
-    let read = reads(statement, &[]).into_iter();
-    needs.extend(read.filter(|need| reads_target || !targets.contains(&need.table)));
-    Change::new(needs)
+fn on_rows(targets: Vec<TableRef>, right: Right) -> Change {
+    let needs = targets.into_iter().map(|table| Need { right, table });
+    Change::new(needs.collect())
+}
+
+fn values(assignments: &[Assignment]) -> impl Iterator<Item = &Expr> {
+    assignments.iter().map(|assignment| &assignment.value)
+}
+
+fn names_a_column(expr: &Expr) -> bool {
+    visit_expressions(expr, |expr| match expr {
+        Expr::Identifier(_) | Expr::CompoundIdentifier(_) => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    })
+    .is_break()
 }
 
 /// Lower-case names in front of the assigned columns. `None` if one has no name in front.
@@ -219,12 +300,19 @@ fn assigned(assignments: &[Assignment]) -> Option<HashSet<String>> {
         .collect()
 }
 
-fn behind_alias(name: &ObjectName, named: &[(String, TableRef)]) -> Option<TableRef> {
-    let written = table_ref(name)?;
-    let same = |alias: &str| alias.eq_ignore_ascii_case(&written.name);
-    match named.iter().find(|(alias, _)| same(alias)) {
-        Some((_, table)) if written.database.is_none() => Some(table.clone()),
-        _ => Some(written),
+/// `None` if several tables have this name. MySQL then prefers the current database, which is not
+/// known here.
+fn behind_alias(written: TableRef, named: &[(String, TableRef)]) -> Option<TableRef> {
+    if written.database.is_some() {
+        return Some(written);
+    }
+    let mut same = named
+        .iter()
+        .filter(|(alias, _)| alias.eq_ignore_ascii_case(&written.name));
+    match (same.next(), same.next()) {
+        (Some((_, table)), None) => Some(table.clone()),
+        (Some(_), Some(_)) => None,
+        (None, _) => Some(written),
     }
 }
 
@@ -265,47 +353,4 @@ fn on_tables<'a>(names: impl IntoIterator<Item = &'a ObjectName>, rights: &[Righ
         }));
     }
     Change::new(needs)
-}
-
-/// The new object, and the tables its definition reads.
-fn with_reads(name: &ObjectName, right: Right, statement: &Statement) -> Change {
-    let mut change = on_tables([name], &[right]);
-    if let Some(needs) = &mut change.needs {
-        let created = needs.first().map(|need| need.table.clone());
-        let read = reads(statement, &[]).into_iter();
-        needs.extend(read.filter(|need| Some(&need.table) != created.as_ref()));
-    }
-    change
-}
-
-/// `SELECT` for every table named anywhere inside, unless `known` already has the table.
-fn reads(part: &impl Visit, known: &[Need]) -> Vec<Need> {
-    let mut names = Vec::new();
-    let _ = visit_relations(part, |name| {
-        names.extend(table_ref(name));
-        ControlFlow::<()>::Continue(())
-    });
-
-    let mut needs: Vec<Need> = Vec::new();
-    for table in names {
-        let repeated = known.iter().chain(&needs).any(|need| need.table == table);
-        if !repeated {
-            needs.push(Need {
-                right: Right::Select,
-                table,
-            });
-        }
-    }
-    needs
-}
-
-fn with_names(query: &Query) -> Vec<String> {
-    let with = query.with.iter();
-    with.flat_map(|with| &with.cte_tables)
-        .map(|cte| cte.alias.name.value.clone())
-        .collect()
-}
-
-fn is_with_name(table: &TableRef, with_names: &[String]) -> bool {
-    table.database.is_none() && with_names.contains(&table.name)
 }

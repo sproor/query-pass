@@ -13,11 +13,20 @@ use sqlparser::ast::{
     ObjectName, ObjectNamePart, Offset, OrderBy, OrderByExpr, OrderByKind, Query, Select,
     SelectFlavor, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, SetOperator, SetQuantifier,
     Statement, TableAlias, TableAliasColumnDef, TableFactor, TableIndexDirective, TableWithJoins,
-    TypedString, UnaryOperator, Value, ValueWithSpan, WildcardAdditionalOptions, WindowFrame,
-    WindowFrameBound, WindowSpec, WindowType, With,
+    TimezoneInfo, TypedString, UnaryOperator, Value, ValueWithSpan, Values,
+    WildcardAdditionalOptions, WindowFrame, WindowFrameBound, WindowSpec, WindowType, With,
 };
 
 use super::{TableRef, error::StatementError, functions, is_system_database};
+
+/// MySQL joins no more tables than this. The analysis of more would take too much memory.
+const MAX_TABLES: usize = 61;
+/// `testkit` checks that the server knows them.
+pub const INTRODUCERS: [&str; 9] = [
+    "_ascii", "_binary", "_latin1", "_ucs2", "_utf16", "_utf32", "_utf8", "_utf8mb3", "_utf8mb4",
+];
+/// The longest text that `LPAD` and `RPAD` may make.
+const MAX_PADDING: u32 = 1000;
 
 /// What a query reads and why it might be more than a read.
 #[derive(Debug, Default)]
@@ -69,11 +78,14 @@ pub(super) fn check(query: &Query) -> Findings {
     walker.findings
 }
 
+/// Collects what every part it is shown reads. The parts of a changing statement are shown to it
+/// one by one.
 #[derive(Default)]
-struct Walker {
+pub(super) struct Walker {
     /// Names from `WITH` that can be seen from here, the innermost last.
-    with_names: Vec<String>,
-    findings: Findings,
+    pub(super) with_names: Vec<String>,
+    pub(super) findings: Findings,
+    tables_seen: usize,
 }
 
 impl Walker {
@@ -91,7 +103,7 @@ impl Walker {
         }
     }
 
-    fn query(&mut self, query: &Query) {
+    pub(super) fn query(&mut self, query: &Query) {
         let Query {
             with,
             body,
@@ -142,7 +154,7 @@ impl Walker {
         self.with_names.truncate(outer_names);
     }
 
-    fn with(&mut self, with: &With) {
+    pub(super) fn with(&mut self, with: &With) {
         let With {
             with_token: _,
             recursive,
@@ -195,7 +207,14 @@ impl Walker {
                 self.body(left);
                 self.body(right);
             }
-            SetExpr::Values(_) => self.unsupported("VALUES as a query"),
+            SetExpr::Values(Values {
+                explicit_row: _,
+                value_keyword: _,
+                rows,
+            }) => {
+                self.unsupported("VALUES as a query");
+                self.exprs(rows.iter().flat_map(|row| &row.content));
+            }
             _ => self.refuse(StatementError::NotARead),
         }
     }
@@ -315,7 +334,7 @@ impl Walker {
         self.require(plain, "an option after *");
     }
 
-    fn table_with_joins(&mut self, table: &TableWithJoins) {
+    pub(super) fn table_with_joins(&mut self, table: &TableWithJoins) {
         let TableWithJoins { relation, joins } = table;
         self.table(relation);
         for join in joins {
@@ -355,6 +374,12 @@ impl Walker {
     }
 
     fn table(&mut self, table: &TableFactor) {
+        if !matches!(table, TableFactor::NestedJoin { .. }) {
+            self.tables_seen += 1;
+        }
+        if self.tables_seen == MAX_TABLES + 1 {
+            self.refuse(StatementError::TooManyTables);
+        }
         match table {
             TableFactor::Table {
                 name,
@@ -384,13 +409,16 @@ impl Walker {
                 self.table_name(name);
             }
             TableFactor::Derived {
-                lateral: _,
+                lateral,
                 subquery,
                 alias,
                 sample,
             } => {
                 self.alias(alias.as_ref());
                 self.require(sample.is_none(), "TABLESAMPLE");
+                if *lateral {
+                    self.refuse(StatementError::Lateral);
+                }
                 self.query(subquery);
             }
             TableFactor::JsonTable {
@@ -415,7 +443,7 @@ impl Walker {
         }
     }
 
-    fn table_name(&mut self, name: &ObjectName) {
+    pub(super) fn table_name(&mut self, name: &ObjectName) {
         let Some(table) = table_ref(name) else {
             self.unsupported("this form of a table name");
             return;
@@ -523,7 +551,7 @@ impl Walker {
         }
     }
 
-    fn exprs<'a>(&mut self, exprs: impl IntoIterator<Item = &'a Expr>) {
+    pub(super) fn exprs<'a>(&mut self, exprs: impl IntoIterator<Item = &'a Expr>) {
         for expr in exprs {
             self.expr(expr);
         }
@@ -543,23 +571,12 @@ impl Walker {
                 self.require(parts.len() <= 3, "a name with more than three parts");
             }
             Expr::Value(value) => self.value(value),
-            Expr::TypedString(TypedString {
-                data_type,
-                value,
-                uses_odbc_syntax,
-            }) => {
-                let known = matches!(
-                    data_type,
-                    DataType::Date | DataType::Time(..) | DataType::Timestamp(..)
-                );
-                self.require(known && !uses_odbc_syntax, "this kind of literal");
-                self.value(value);
+            Expr::TypedString(literal) => {
+                self.require(is_typed_literal(literal), "this kind of literal");
+                self.value(&literal.value);
             }
-            // `_utf8mb4'text'`
             Expr::Prefixed { prefix, value } => {
-                let introducer =
-                    prefix.value.starts_with('_') && matches!(value.as_ref(), Expr::Value(_));
-                self.require(introducer, "this kind of literal");
+                self.require(is_introducer(prefix, value), "this kind of literal");
                 self.expr(value);
             }
             Expr::Nested(expr)
@@ -771,7 +788,13 @@ impl Walker {
             Some(name) if !functions::is_allowed(&name.value) => {
                 self.refuse(StatementError::UnknownFunction(name.value.clone()));
             }
-            Some(_) => {}
+            Some(name) => {
+                if let Some(padding) = functions::padding(&name.value)
+                    && !has_short_length(args)
+                {
+                    self.refuse(StatementError::Length(padding));
+                }
+            }
         }
         self.require(!uses_odbc_syntax, "{fn ...}");
         let plain = matches!(parameters, FunctionArguments::None);
@@ -871,6 +894,49 @@ impl Walker {
 /// the Kelvin sign and a k.
 fn fold(name: &str) -> String {
     name.to_uppercase().to_lowercase()
+}
+
+/// Whether the second argument is a number of at most [`MAX_PADDING`].
+fn has_short_length(args: &FunctionArguments) -> bool {
+    let FunctionArguments::List(list) = args else {
+        return false;
+    };
+    let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(length)))) = list.args.get(1)
+    else {
+        return false;
+    };
+    match &length.value {
+        Value::Number(number, _) => number
+            .parse()
+            .is_ok_and(|length: u32| length <= MAX_PADDING),
+        _ => false,
+    }
+}
+
+/// `DATE 'text'`, `TIME 'text'` or `TIMESTAMP 'text'`. The parser has more words of this kind. For
+/// MySQL they are columns or stored functions, and the text is an alias.
+pub(crate) fn is_typed_literal(literal: &TypedString) -> bool {
+    let TypedString {
+        data_type,
+        value: _,
+        uses_odbc_syntax,
+    } = literal;
+    let known = matches!(
+        data_type,
+        DataType::Date
+            | DataType::Time(None, TimezoneInfo::None)
+            | DataType::Timestamp(None, TimezoneInfo::None)
+    );
+    known && !uses_odbc_syntax
+}
+
+/// `_utf8mb4'text'`. MySQL reads any other name in front of a text as a column with an alias, so
+/// only character sets that every MySQL 8 has are accepted.
+pub(crate) fn is_introducer(prefix: &Ident, value: &Expr) -> bool {
+    let is_charset = INTRODUCERS
+        .iter()
+        .any(|known| prefix.value.eq_ignore_ascii_case(known));
+    prefix.quote_style.is_none() && is_charset && matches!(value, Expr::Value(_))
 }
 
 fn is_reserved(function: &str) -> bool {

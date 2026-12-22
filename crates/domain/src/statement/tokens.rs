@@ -1,6 +1,6 @@
 //! Checks that need the text itself, because the syntax tree no longer shows the difference.
 
-use sqlparser::tokenizer::{Token, Whitespace, Word};
+use sqlparser::tokenizer::{Token, TokenWithSpan, Whitespace, Word};
 
 use super::{
     error::StatementError,
@@ -61,6 +61,7 @@ pub(super) fn findings(source: &Source<'_>) -> Vec<StatementError> {
         match &token.token {
             Token::Word(word) => {
                 findings.extend(variable(word));
+                findings.extend(infix_mod(tokens, index));
                 let next = tokens.get(index + 1).map(|token| &token.token);
                 let after = tokens[index + 1..]
                     .iter()
@@ -99,7 +100,10 @@ fn is_literal_for_mysql(source: &Source<'_>, index: usize) -> bool {
     }
 
     if matches!(tokens[index].token, Token::HexStringLiteral(_)) {
-        return true;
+        // `0x` without digits is a name too.
+        return text.strip_prefix("0x").is_some_and(|digits| {
+            !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+        });
     }
     let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
@@ -179,6 +183,21 @@ fn is_odd(character: char) -> bool {
         ' ' | '\t' | '\n' | '\r' => false,
         _ => character.is_control() || character.is_whitespace(),
     }
+}
+
+/// The parser takes the operator for an alias and stops behind it. The word is reserved, so without
+/// a parenthesis it can only be the operator, except after a period.
+fn infix_mod(tokens: &[TokenWithSpan], index: usize) -> Option<StatementError> {
+    let Token::Word(word) = &tokens[index].token else {
+        return None;
+    };
+    let is_mod = word.quote_style.is_none() && word.value.eq_ignore_ascii_case("MOD");
+    let after_period = index > 0 && tokens[index - 1].token == Token::Period;
+    let next = tokens[index + 1..]
+        .iter()
+        .find(|token| !matches!(token.token, Token::Whitespace(_)));
+    let is_call = next.is_some_and(|token| token.token == Token::LParen);
+    (is_mod && !after_period && !is_call).then_some(StatementError::InfixMod)
 }
 
 fn variable(word: &Word) -> Option<StatementError> {

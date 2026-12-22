@@ -49,6 +49,7 @@ pub fn decide(
     is_explain: bool,
 ) -> Masking {
     let origins = analysis.columns.as_deref().unwrap_or_default();
+    let is_literal = |index: usize| analysis.literals.get(index) == Some(&true);
     let treatments = if is_explain {
         let names = columns.iter().map(|column| column.name.as_str());
         let treatment = if names.eq(EXPLAIN_COLUMNS) {
@@ -57,6 +58,18 @@ pub fn decide(
             Treatment::Hide
         };
         vec![treatment; columns.len()]
+    } else if analysis.has_rare_form && rules.touches_masked(analysis) {
+        // The analysis is exact for ordinary queries only. Here it can take one column for another.
+        let same_count = analysis.literals.len() == columns.len();
+        (0..columns.len())
+            .map(|index| {
+                if same_count && is_literal(index) {
+                    Treatment::Show
+                } else {
+                    Treatment::Hide
+                }
+            })
+            .collect()
     } else if origins.len() == columns.len() {
         origins
             .iter()

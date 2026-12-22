@@ -60,7 +60,11 @@ fn rights<'a>(table: &'a Table, column: &str) -> Vec<&'a Right> {
 async fn direct_rights_are_read() {
     let server = Server::start().unwrap();
     server
-        .run_as_root("ALTER TABLE app_db.users ADD COLUMN note INT INVISIBLE")
+        .run_as_root(
+            "ALTER TABLE app_db.users ADD COLUMN note INT INVISIBLE;
+             ALTER TABLE app_db.users
+                 ADD COLUMN sort_key VARCHAR(200) GENERATED ALWAYS AS (CONCAT(LOWER(email), ' '))",
+        )
         .unwrap();
 
     let catalog = catalog(&server, fixtures::DIRECT).await;
@@ -85,7 +89,8 @@ async fn direct_rights_are_read() {
             "phone",
             "address",
             "api_token",
-            "note"
+            "note",
+            "sort_key"
         ]
     );
     let invisible: Vec<_> = users
@@ -93,7 +98,10 @@ async fn direct_rights_are_read() {
         .iter()
         .map(|column| column.invisible)
         .collect();
-    assert_eq!(invisible, [false, false, false, false, false, false, true]);
+    assert_eq!(
+        invisible,
+        [false, false, false, false, false, false, true, false]
+    );
     let view = catalog
         .table("app_db", "user_contacts")
         .unwrap()

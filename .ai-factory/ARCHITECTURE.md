@@ -87,10 +87,10 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 
 ## Key Principles
 
-1. **Safety is carried by types.** The agent executor accepts only a `ClearedRead`: a statement that passed the allowlist and, on `Prod`, was approved by the user. There is no other way to build one.
+1. **Safety is carried by types.** The agent executor accepts only a `ClearedRead`: a statement that passed the allowlist, whose views passed it too (`CheckedRead`), and that, on `Prod`, was approved by the user. There is no other way to build one.
 2. **Refuse when unsure.** An unparsed statement, an unknown table, an undetermined column source or an unanswered approval all end in a refusal or a mask.
 3. **Two locks on agent reads.** The allowlist and the read-only session with its transaction are independent. Neither is removed because the other exists. A read-only transaction alone does not stop `TRUNCATE` or `DROP`.
-4. **Two checks on masking.** The SQL analysis decides where a column comes from; MySQL's metadata may only add a mask, never remove one.
+4. **Two checks on masking.** The SQL analysis decides where a column comes from; MySQL's metadata may only add a mask, never remove one. The analysis is trusted for ordinary queries only: next to a masked column a rare form hides everything. Email addresses are also masked by value.
 5. **Nothing runs without a log entry.** The entry is opened before the query and completed before the answer. If either step fails, the agent gets a refusal instead of data.
 6. **Agent text is untrusted.** The approval window and the log render SQL and results as plain text, never as HTML.
 7. **Each window gets only the Tauri permissions it needs.** The approval window can answer a request and nothing else.
@@ -147,7 +147,8 @@ pub struct ClearedRead {
     profile: ProfileId,
     /// The database that names without one resolved to.
     database: Option<DatabaseName>,
-    statement: ReadStatement,
+    /// Its tables are known and its views only read.
+    statement: CheckedRead,
 }
 
 impl ClearedRead {
@@ -155,7 +156,7 @@ impl ClearedRead {
     pub fn local(
         profile: &Profile,
         database: Option<DatabaseName>,
-        statement: ReadStatement,
+        statement: CheckedRead,
     ) -> Result<Self, ClearanceError> {
         if profile.environment() != Environment::Local {
             return Err(ClearanceError::ApprovalRequired);
@@ -232,7 +233,7 @@ fn log_unavailable(error: &LogError) -> AgentResponse {
 }
 ```
 
-`execute` parses the statement, selects the profile, asks for approval on `Prod`, runs the query and masks the result, in that order.
+`execute` parses the statement, selects the profile, checks the views behind it, asks for approval on `Prod`, runs the query and masks the result, in that order.
 
 ## Anti-Patterns
 

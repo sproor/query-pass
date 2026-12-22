@@ -49,6 +49,7 @@ fn catalog() -> Catalog {
                 columns: vec![Column {
                     name: "email".to_owned(),
                     invisible: true,
+                    generated: None,
                     rights: [Right::Select, Right::Update].into(),
                 }],
             }],

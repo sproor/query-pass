@@ -7,7 +7,9 @@ use sqlparser::ast::{Function, Ident, ObjectName, ObjectNamePart};
 ///
 /// Left out on purpose: functions that wait, lock, read files or keep state (`SLEEP`, `BENCHMARK`,
 /// `GET_LOCK`, `LOAD_FILE`, `LAST_INSERT_ID`, `SOURCE_POS_WAIT`), that put values into error texts
-/// (`EXTRACTVALUE`, `UPDATEXML`), and that show logins (`USER`, `CURRENT_USER`).
+/// (`EXTRACTVALUE`, `UPDATEXML`), that show logins (`USER`, `CURRENT_USER`), and that make long
+/// texts out of nothing (`REPEAT`, `SPACE`): searching in such a text takes minutes, and neither a
+/// time limit nor `KILL` stops MySQL in the middle of a function.
 #[rustfmt::skip]
 pub const ALLOWED_FUNCTIONS: &[&str] = &[
     // Aggregates and window functions
@@ -23,8 +25,8 @@ pub const ALLOWED_FUNCTIONS: &[&str] = &[
     "CONCAT_WS", "ELT", "FIELD", "FIND_IN_SET", "FORMAT", "FROM_BASE64", "HEX", "INSERT",
     "INSTR", "LCASE", "LEFT", "LENGTH", "LOCATE", "LOWER", "LPAD", "LTRIM", "MID",
     "OCTET_LENGTH", "ORD", "QUOTE", "REGEXP_INSTR", "REGEXP_LIKE", "REGEXP_REPLACE",
-    "REGEXP_SUBSTR", "REPEAT", "REPLACE", "REVERSE", "RIGHT", "RPAD", "RTRIM", "SOUNDEX",
-    "SPACE", "STRCMP", "SUBSTR", "SUBSTRING", "SUBSTRING_INDEX", "TO_BASE64", "UCASE", "UNHEX",
+    "REGEXP_SUBSTR", "REPLACE", "REVERSE", "RIGHT", "RPAD", "RTRIM", "SOUNDEX",
+    "STRCMP", "SUBSTR", "SUBSTRING", "SUBSTRING_INDEX", "TO_BASE64", "UCASE", "UNHEX",
     "UPPER",
     // Numbers
     "ABS", "ACOS", "ASIN", "ATAN", "ATAN2", "CEIL", "CEILING", "CONV", "COS", "COT", "CRC32",
@@ -49,7 +51,7 @@ pub const ALLOWED_FUNCTIONS: &[&str] = &[
     "UUID_TO_BIN", "VERSION",
 ];
 
-pub(super) fn is_allowed(name: &str) -> bool {
+pub(crate) fn is_allowed(name: &str) -> bool {
     ALLOWED_FUNCTIONS
         .iter()
         .any(|allowed| name.eq_ignore_ascii_case(allowed))
@@ -63,4 +65,11 @@ pub(crate) fn plain_name(function: &Function) -> Option<&Ident> {
         [ObjectNamePart::Identifier(name)] if name.quote_style.is_none() => Some(name),
         _ => None,
     }
+}
+
+/// The function, if it pads a text to a length that must be limited.
+pub(super) fn padding(name: &str) -> Option<&'static str> {
+    ["LPAD", "RPAD"]
+        .into_iter()
+        .find(|known| name.eq_ignore_ascii_case(known))
 }

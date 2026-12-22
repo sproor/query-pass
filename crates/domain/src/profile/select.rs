@@ -94,8 +94,19 @@ fn decide(request: &Request<'_>, profiles: &[&Profile]) -> Decision {
         });
     }
 
+    // The user chose one of several spellings. A server that ignores case accepts it as well, but
+    // there it is another database.
+    let is_exact = |profile: &&&Profile| {
+        let databases = profile.catalog.databases.iter();
+        let mut names = databases.map(|database| database.name.as_str());
+        request
+            .database
+            .is_none_or(|chosen| names.any(|name| name == chosen))
+    };
+    let some_are_exact = profiles.iter().any(|profile| is_exact(&profile));
     let fitting = profiles
         .iter()
+        .filter(|profile| !some_are_exact || is_exact(profile))
         .filter(|profile| !(request.is_change && profile.catalog.read_only))
         .map(|profile| {
             let worst = request

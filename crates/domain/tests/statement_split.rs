@@ -101,3 +101,34 @@ fn nothing_to_run_is_not_a_statement() {
     assert_eq!(under_cursor("|"), None);
     assert_eq!(under_cursor(" ;; |\n-- only a comment"), None);
 }
+
+#[test]
+fn the_body_of_a_procedure_is_never_taken_alone() {
+    for text in [
+        "CREATE PROCEDURE clean()\nBEGIN\n  SELECT 1;\n  DELETE FROM us|ers;\nEND;",
+        "CREATE DEFINER = `a`@`b` TRIGGER t BEFORE INSERT ON a FOR EACH ROW BEGIN SET NEW.x = 1; UPDATE b SET x = |1; END",
+        "CREATE FUNCTION f() RETURNS INT BEGIN IF 1 THEN RETURN 1; END IF; CASE 1 WHEN 1 THEN SELECT |2; END CASE; RETURN 2; END;",
+    ] {
+        assert_eq!(under_cursor(text), Some(text.replace('|', "")), "{text}");
+    }
+    assert_eq!(
+        under_cursor("CREATE PROCEDURE p() BEGIN SELECT 1; END; SELECT |2;").as_deref(),
+        Some("SELECT 2;")
+    );
+}
+
+#[test]
+fn a_comment_behind_a_statement_belongs_to_it() {
+    assert_eq!(
+        under_cursor("SELECT 1; -- check |this\nDELETE FROM users;").as_deref(),
+        Some("SELECT 1;")
+    );
+    assert_eq!(
+        under_cursor("UPDATE a SET x = 1; /* do|ne */ DELETE FROM users;").as_deref(),
+        Some("UPDATE a SET x = 1;")
+    );
+    assert_eq!(
+        under_cursor("SELECT 1; -- this\nDELETE FROM| users;").as_deref(),
+        Some("DELETE FROM users;")
+    );
+}

@@ -6,6 +6,9 @@ use super::{
     tokens,
 };
 
+/// The longest text of an agent, in bytes.
+const MAX_TEXT: usize = 256 * 1024;
+
 /// A statement accepted by the allowlist as a plain read.
 ///
 /// The fields are private, so [`ReadStatement::parse`] is the only way to get one.
@@ -19,6 +22,9 @@ pub struct ReadStatement {
 impl ReadStatement {
     pub fn parse(sql: &str) -> Result<Self, StatementError> {
         let read = on_large_stack(|| {
+            if sql.len() > MAX_TEXT {
+                return Err(StatementError::TooLong);
+            }
             let source = Source::read(sql)?;
             if let Some(problem) = tokens::findings(&source).into_iter().next() {
                 return Err(problem);

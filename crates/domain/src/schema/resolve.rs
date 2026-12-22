@@ -62,6 +62,11 @@ pub fn resolve(tables: &[&TableRef], catalogs: &[&Catalog], chosen: Option<&str>
         }
     }
 
+    // Servers with different rules can both accept the chosen name. The exact one is meant.
+    if let Some(exact) = candidates.iter().find(|name| Some(**name) == chosen) {
+        candidates = vec![*exact];
+    }
+
     match candidates.as_slice() {
         [] => Resolved::Unknown(missing(&short, catalogs, chosen)),
         [one] => Resolved::Database(Some((*one).to_owned())),

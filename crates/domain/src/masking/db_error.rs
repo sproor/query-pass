@@ -1,10 +1,10 @@
-use super::{origin::Analysis, rules::Rules};
+use super::{format::hide_emails, origin::Analysis, rules::Rules};
 
 /// The text of a server error for an agent. The server puts values from the table into some of its
 /// messages, so its own text is used only when the statement touches nothing masked.
 pub fn error_text(code: u16, message: &str, analysis: &Analysis, rules: &Rules) -> String {
     if !rules.touches_masked(analysis) {
-        return format!("MySQL error {code}: {message}");
+        return hide_emails(&format!("MySQL error {code}: {message}"));
     }
     let reason = match code {
         1052 => "a column name is ambiguous",

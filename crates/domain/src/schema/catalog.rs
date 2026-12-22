@@ -70,6 +70,9 @@ pub struct Column {
     /// `INVISIBLE` columns are not part of `*`.
     #[serde(default)]
     pub invisible: bool,
+    /// The expression of a generated column, as the server writes it.
+    #[serde(default)]
+    pub generated: Option<String>,
     pub rights: BTreeSet<Right>,
 }
 
