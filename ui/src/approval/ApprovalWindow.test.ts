@@ -165,3 +165,13 @@ test('an ended question keeps its place, so no other button moves under the mous
   // The new one has a first second of its own.
   expect(approve(3).attributes('disabled')).toBeDefined()
 })
+
+test('a statement that cannot be marked to its end cannot be approved', async () => {
+  cards = [card(1, { sql: `SELECT '${'a\u0430'.repeat(600)}'` })]
+  await show()
+  await pass(1000)
+
+  expect(approve().attributes('disabled')).toBeDefined()
+  expect(buttons()[0]!.attributes('disabled')).toBeUndefined()
+  expect(view.text()).toContain('It cannot be approved')
+})

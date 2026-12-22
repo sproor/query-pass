@@ -5,7 +5,7 @@ import { minutes, pieces } from './text'
 /** Hidden characters in `[]`, foreign ones in `<>`. */
 function marked(text: string) {
   const signs = { plain: ['', ''], hidden: ['[', ']'], foreign: ['<', '>'] }
-  return pieces(text)
+  return pieces(text).pieces
     .map(({ text, kind }) => signs[kind][0] + text + signs[kind][1])
     .join('')
 }
@@ -13,9 +13,9 @@ function marked(text: string) {
 test('ordinary SQL stays as it is', () => {
   const sql = "SELECT *\n\tFROM `users` WHERE name = 'O''Neil' AND x <> \"y\" -- 100%"
 
-  expect(pieces(sql)).toEqual([{ text: sql, kind: 'plain' }])
-  expect(pieces('a\r\nb')).toEqual([{ text: 'a\nb', kind: 'plain' }])
-  expect(pieces('')).toEqual([])
+  expect(pieces(sql).pieces).toEqual([{ text: sql, kind: 'plain' }])
+  expect(pieces('a\r\nb').pieces).toEqual([{ text: 'a\nb', kind: 'plain' }])
+  expect(pieces('').pieces).toEqual([])
 })
 
 test('characters that nobody sees or that turn the text around are written out', () => {
@@ -48,16 +48,17 @@ test('letters that can look like others are marked and stay readable', () => {
 })
 
 test('nothing is lost', () => {
-  const text = Array.from({ length: 0x3000 }, (_, code) => String.fromCodePoint(code)).join('')
-  const back = pieces(text)
-    .map(({ text, kind }) =>
+  for (let start = 0; start < 0x3000; start += 0x100) {
+    const codes = Array.from({ length: 0x100 }, (_, index) => String.fromCodePoint(start + index))
+    const text = codes.join('')
+    const back = pieces(text).pieces.map(({ text, kind }) =>
       kind === 'hidden'
         ? text.replaceAll(/\\u([0-9a-f]{4})/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
         : text,
     )
-    .join('')
 
-  expect(back).toBe(text)
+    expect(back.join('')).toBe(text)
+  }
 })
 
 test('time is shown in minutes and seconds', () => {
@@ -65,11 +66,21 @@ test('time is shown in minutes and seconds', () => {
 })
 
 test('a name has no lines', () => {
-  expect(pieces('a\nb\tc', true)).toEqual([
+  expect(pieces('a\nb\tc', true).pieces).toEqual([
     { text: 'a', kind: 'plain' },
     { text: '\\u000a', kind: 'hidden' },
     { text: 'b', kind: 'plain' },
     { text: '\\u0009', kind: 'hidden' },
     { text: 'c', kind: 'plain' },
   ])
+})
+
+test('a text with too much to mark stays fast, complete and safe', () => {
+  const { pieces: found, isCut } = pieces('a\u0430'.repeat(80_000) + 'x\u202ey')
+
+  expect(isCut).toBe(true)
+  expect(found.length).toBeLessThan(1100)
+  const shown = found.map((piece) => piece.text).join('')
+  expect(shown).toBe('a\u0430'.repeat(80_000) + 'x\\u202ey')
+  expect(pieces('a\u0430'.repeat(500)).isCut).toBe(false)
 })

@@ -4,6 +4,7 @@ import { ref, watch } from 'vue'
 import { toCommandError } from '../api/connections'
 import { listHistory, type HistoryEntry } from '../api/query'
 import EnvironmentBadge from '../components/EnvironmentBadge.vue'
+import SafeText from '../components/SafeText.vue'
 
 const emit = defineEmits<{ open: [sql: string] }>()
 
@@ -59,8 +60,8 @@ function time(at: number) {
           <time class="muted">{{ time(entry.at) }}</time>
           <button @click="emit('open', entry.sql)">Open in a new tab</button>
         </header>
-        <pre>{{ entry.sql }}</pre>
-        <p v-if="entry.error" class="error">{{ entry.error }}</p>
+        <pre><SafeText :text="entry.sql" /></pre>
+        <p v-if="entry.error" class="error"><SafeText :text="entry.error" /></p>
       </li>
     </ol>
     <button v-if="hasMore" @click="load(entries.at(-1)?.id ?? null)">Show older</button>

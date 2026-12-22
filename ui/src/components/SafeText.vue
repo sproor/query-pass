@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import { pieces } from '../text'
 
 const props = defineProps<{ text: string; isName?: boolean }>()
-const parts = computed(() => pieces(props.text, props.isName))
+const parts = computed(() => pieces(props.text, props.isName).pieces)
 </script>
 
 <template>

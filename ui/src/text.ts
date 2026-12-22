@@ -23,24 +23,41 @@ function escaped(character: string): string {
   return code > 0xffff ? `\\u{${hex}}` : `\\u${hex.padStart(4, '0')}`
 }
 
+/** More marks would freeze the window for a minute. */
+const MAX_MARKS = 500
+
+/** A text made safe for the eye. */
+export interface SafePieces {
+  pieces: Piece[]
+  /**
+   * There was so much unusual in the text that the rest is not marked. Hidden characters are
+   * written out there as well, so nothing turns the text around.
+   */
+  isCut: boolean
+}
+
 /**
  * Splits a text so that everything unusual in it can be marked. Nothing is left out. A name has
  * no lines, so a line break in it is unusual as well.
  */
-export function pieces(text: string, isName = false): Piece[] {
+export function pieces(text: string, isName = false): SafePieces {
   const found: Piece[] = []
-  const add = (part: string, kind: Piece['kind']) => {
-    const last = found.at(-1)
-    if (last?.kind === kind) last.text += part
-    else found.push({ text: part, kind })
-  }
+  let marks = 0
+  let rest = ''
   // Line breaks of other systems would be shown as an escape in every line.
   for (const character of text.replaceAll('\r\n', '\n')) {
-    if (PLAIN.test(character) && !(isName && character < ' ')) add(character, 'plain')
-    else if (HIDDEN.test(character)) add(escaped(character), 'hidden')
-    else add(character, 'foreign')
+    const isPlain = PLAIN.test(character) && !(isName && character < ' ')
+    const kind = isPlain ? 'plain' : HIDDEN.test(character) ? 'hidden' : 'foreign'
+    const part = kind === 'hidden' ? escaped(character) : character
+    const last = found.at(-1)
+    if (marks > MAX_MARKS) rest += part
+    else if (last?.kind === kind) last.text += part
+    else if (kind !== 'plain' && ++marks > MAX_MARKS) rest += part
+    else found.push({ text: part, kind })
   }
-  return found
+  const isCut = marks > MAX_MARKS
+  if (isCut) found.push({ text: rest, kind: 'plain' })
+  return { pieces: found, isCut }
 }
 
 /** `1:05` */

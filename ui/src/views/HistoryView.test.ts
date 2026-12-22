@@ -62,3 +62,11 @@ test('searches and loads older entries', async () => {
   expect(view.findAll('li')).toHaveLength(101)
   expect(view.text()).not.toContain('Show older')
 })
+
+test('writes out characters that would turn a statement around', async () => {
+  found = [entry(1, { sql: 'DELETE FROM a /*\u202e*/' })]
+  const view = mount(HistoryView)
+  await flushPromises()
+
+  expect(view.find('pre').text()).toBe('DELETE FROM a /*\\u202e*/')
+})

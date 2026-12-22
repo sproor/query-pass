@@ -112,3 +112,34 @@ test('a double click cannot confirm what its first click has opened', async () =
 
   expect(dialog.emitted('confirm')).toHaveLength(1)
 })
+
+test('shows the statement that runs, not one that only looks like it', () => {
+  const sql =
+    'DELETE FROM orders WHERE user_id = 1 /*\u202e \u2066AND total < 1\u2069 \u2066small ones only */'
+  const text = show({ sql }).find('pre').text()
+
+  expect(text).toContain('/*\\u202e \\u2066AND total < 1\\u2069')
+  expect(text).not.toMatch(/[\u202e\u2066\u2069]/)
+})
+
+test('a part out of sight has to be seen before it can run', async () => {
+  vi.useFakeTimers()
+  const size = (name: 'scrollHeight' | 'clientHeight', value: number) =>
+    vi.spyOn(HTMLElement.prototype, name, 'get').mockReturnValue(value)
+  size('scrollHeight', 900)
+  size('clientHeight', 200)
+  show({ sql: `DELETE FROM orders WHERE user_id = 1${'\n'.repeat(60)}OR 1` })
+  vi.advanceTimersByTime(500)
+  await dialog.vm.$nextTick()
+
+  const run = dialog.findAll('button')[1]!
+  expect(run.attributes('disabled')).toBeDefined()
+  expect(dialog.text()).toContain('The statement has 61 lines. Scroll to its end')
+
+  const statement = dialog.find('pre')
+  statement.element.scrollTop = 700
+  await statement.trigger('scroll')
+  expect(run.attributes('disabled')).toBeUndefined()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
