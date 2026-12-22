@@ -3,6 +3,8 @@
 #![allow(dead_code, reason = "every test file uses its own part")]
 #![allow(clippy::unwrap_used, reason = "helpers of tests")]
 
+pub mod attacks;
+
 use std::collections::BTreeSet;
 
 use mysql_async::{Conn, OptsBuilder, Row, prelude::Queryable};

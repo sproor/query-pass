@@ -16,9 +16,14 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# For the socket and the approval desk. It needs this crate for its own tests, and Cargo allows
+# such a circle between tests.
+query-pass = { path = "../../src-tauri" }
 query-pass-application.workspace = true
 query-pass-domain.workspace = true
 query-pass-infrastructure.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
+query-pass-ipc.workspace = true
+serde_json = "1"
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
 tracing-subscriber.workspace = true
 mysql_async.workspace = true

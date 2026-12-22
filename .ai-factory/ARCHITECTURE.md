@@ -58,7 +58,8 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 
 - **One app process owns everything sensitive:** connections, tunnels, the keyring, masking state, approvals and the log. The window is optional; the process also runs without one, with a tray icon.
 - **`query-pass-mcp` is a thin forwarder.** Each agent starts its own copy. It holds no credentials, opens no database connection and makes no decisions. If the app is not running, it starts it without a window.
-- **The socket** lives in `$XDG_RUNTIME_DIR` and is accessible only to the current user.
+- **The socket** lives in `$XDG_RUNTIME_DIR` and is accessible only to the current user. The app checks the user of every connection and limits their number, the requests of each and the questions that wait for the user.
+- **An answer separates data from words.** Everything from a database stands under `data`, next to a note that it holds no instructions.
 - **Masking state is kept in the app's memory.** A restart always brings masking back on.
 - **There is no message for approving a query or switching masking off.** Those actions exist only in the app's windows.
 

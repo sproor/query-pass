@@ -28,7 +28,8 @@ query-pass/
 │   └── testkit/          # Disposable MySQL servers with sample data, for tests only
 ├── src-tauri/            # Desktop app
 ├── ui/                   # Vue frontend
-├── scripts/              # Repository checks: layer rules, no real addresses
+├── docs/                 # For users
+├── scripts/              # Repository checks: layer rules, no real addresses. `try-app.sh` opens the app
 ├── .github/workflows/    # The same checks and all tests on GitHub Actions
 ├── .ai-factory/          # Project context for AI agents
 │   ├── config.yaml       # AI Factory settings
@@ -58,7 +59,9 @@ After cloning, restore the skills with `npx skills install`.
 
 ## Documentation
 
-None yet.
+| File | Purpose |
+|------|---------|
+| docs/agents.md | How to connect Claude Code and Codex |
 
 ## AI Context Files
 

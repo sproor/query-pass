@@ -3197,9 +3197,12 @@ name = "query-pass-testkit"
 version = "0.1.0"
 dependencies = [
  "mysql_async",
+ "query-pass",
  "query-pass-application",
  "query-pass-domain",
  "query-pass-infrastructure",
+ "query-pass-ipc",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

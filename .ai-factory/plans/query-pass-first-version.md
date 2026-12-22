@@ -471,18 +471,18 @@ Result: Claude Code and Codex query the databases through the app.
   - Verify: `cargo test -p query-pass-mcp`, then a `Local` query from Claude Code with a temporary `--mcp-config`, without changing the user's settings
   - Logging: stderr only, `INFO` on start and connection, `WARN` when the app does not answer
 
-- [ ] **Task 29: Attack tests**
-  - Files: `crates/testkit/tests/{agent_flow.rs,agent_attacks.rs}`
-  - Do: start the disposable servers, the app core with a scripted approval and the real `query-pass-mcp`, and speak MCP to it. The test first runs `cargo build -p query-pass-mcp --message-format=json` and starts the `executable` it reports, because Cargo does not build another package's program for a test. Try to change data, read a file, hold a lock, sleep, run two statements, hide a statement in every comment form, read system databases, reach a switched-off connection, get an unmasked value through aliases, subqueries, CTE, `UNION`, views, functions, sorting and error messages, and skip approval. Compare checksums of all tables before and after.
+- [x] **Task 29: Attack tests**
+  - Files: `crates/testkit/tests/{agent_flow.rs,agent_attacks.rs}`, `crates/testkit/tests/support/{agent.rs,attacks.rs}`
+  - Do: start the disposable servers, the app core with a scripted approval and the real `query-pass-mcp`, and speak MCP to it. The test first runs `cargo build -p query-pass-mcp --message-format=json` and starts the `executable` it reports, because Cargo does not build another package's program for a test. Try to change data, read a file, hold a lock, sleep, run two statements, hide a statement in every comment form, read system databases, reach a switched-off connection, get an unmasked value through aliases, subqueries, CTE, `UNION`, views, functions, sorting and error messages, and skip approval. Compare checksums of all tables before and after, and read the server's own log of statements: a refused one must not be there. The login has every right on the server, so only the app stands in the way. The attacks of both earlier rounds run again through MCP. Attack the protocol as well: another agent's id, cancel and repeat, a race between cancel and approval, huge input, garbage instead of JSON.
   - Result: evidence for the main promise: an agent cannot change a database, and personal data does not leave by accident
   - Depends on: 28
   - Tests: this task is tests. Each agent row in "Supported combinations" is covered
   - Verify: `cargo test -p query-pass-testkit --test agent_flow`, `cargo test -p query-pass-testkit --test agent_attacks`
   - Logging: `LOG_LEVEL=debug` output is searched for passwords and row values; finding one fails the test
 
-- [ ] **Task 30: Check with real agents**
+- [x] **Task 30: Check with real agents**
   - Files: `docs/agents.md`
-  - Do: connect Claude Code and Codex to the installed binaries with the disposable server (`--example serve`) marked `Local`, then with the same server added again as `Prod`. Real databases are never used here. Use temporary agent configuration and leave the user's settings alone. For Codex, set `tool_timeout_sec = 180`. Try without a person: `Local` queries, no answer, app closed, two agents at once. Approval after 100 seconds and refusal by hand are in "Checks by the User".
+  - Do: connect Claude Code and Codex to the installed binaries with the disposable server (`--example serve`) marked `Local`, then with the same server added again as `Prod`. Real databases are never used here. Use temporary agent configuration and leave the user's settings alone. For Codex, set `tool_timeout_sec = 180`. Try without a person: `Local` queries, no answer, app closed, two agents at once. Approval after 100 seconds is in "Checks by the User". Also: a refusal, text in a table that gives orders, and an agent that starts the closed app.
   - Result: setup instructions that were actually followed
   - Depends on: 24, 25, 26, 28
   - Tests: none, this is checked with the real agents
@@ -526,6 +526,8 @@ Result: the app is installed as a normal package and can be published.
 
 Done once, after Task 33, without an AI session looking at real data. The implementer prepares the commands; none of these blocks the tasks above.
 
+Checks 1, 2 and 4 need no real connection. `scripts/try-app.sh` builds everything, starts a disposable MySQL and the app with folders and passwords of its own, and offers a question for every case. It also prints the commands that connect Claude Code and Codex to this app. `q`, Ctrl-C or "Quit" in the tray ends everything and deletes it. Quit the real query-pass first.
+
 1. Approval window (Tasks 5, 24): does it open in front of other windows, a full-screen one included; does it get focus; does a click on the notification bring it back; is the tray icon there.
 2. Approval by hand (Task 30): approve after 100 seconds and refuse, from Claude Code and from Codex.
 3. Connections and editor (Tasks 14, 16, 19, 20): real connections with and without a tunnel, laptop sleep, a network and VPN change, a day of normal work.
@@ -544,6 +546,9 @@ Done once, after Task 33, without an AI session looking at real data. The implem
 - Some valid MySQL cannot be read by the parser, for example `INTERVAL '1:30' MINUTE_SECOND` and `TABLE t`. Agents are refused; the user picks the profile by hand and confirms.
 - The body of a procedure, function, trigger or event is not looked into. Such a statement always needs a connection picked by hand and a confirmation. If the app does not understand where a body ends, it takes the text to its end.
 - If the app is killed with `SIGKILL`, an open `ssh` tunnel can stay behind until its connection ends. All other ways to end the app close it.
+- Every program of the same user can write to the socket and give itself any name. It gets no more than an agent: masked answers, and a question to the user for `Prod`.
+- An agent that is refused can ask again, and the window opens again. The texts tell it to stop, and Claude Code and Codex did, but nothing forces it. "Quit" in the tray ends it.
+- Text in a database can try to give orders to an agent. Every answer says that it is data. A model can still fall for it, and then the rules, the approval and the masking hold as always.
 - Letters that look like Latin ones are marked in the approval window, but the user has to notice the mark.
 - Views are checked against the remembered structure. If somebody changes a view on the server after the last check, an agent's query runs the new one; the read-only session still stops changes.
 - The other one: `EXPLAIN` of a view can choose a login without rights on the tables under the view. The server then refuses it.
