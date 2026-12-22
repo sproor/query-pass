@@ -47,9 +47,9 @@ pub enum ConnectError {
     #[error("the encrypted connection failed: {0}")]
     Tls(String),
     #[error(
-        "the server's certificate comes from an authority that this computer does not know. MySQL \
-         makes such a certificate for itself: choose the file with its authority (ca.pem from the \
-         server), or use an SSH tunnel"
+        "the server's certificate comes from an authority that this computer does not know. If it \
+         is your own authority, choose its file. If MySQL has made the certificate for itself, use \
+         an SSH tunnel, or give the server a certificate that names the host"
     )]
     UnknownIssuer,
     #[error("the server offers no encrypted connection")]

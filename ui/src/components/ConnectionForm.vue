@@ -165,8 +165,8 @@ async function save(withoutCheck: boolean) {
     </label>
     <p v-if="form.tls === 'off' && isExposed" class="warning" role="alert">{{ EXPOSED }}</p>
     <p v-else-if="form.tls === 'required' && isExposed" class="muted">
-      The certificate has to be valid for this host. The one that MySQL makes for itself is not:
-      choose your own certificate authority for it, or use a tunnel.
+      The certificate of the server has to name this host. The one that MySQL makes for itself does
+      not: use a tunnel, or give the server another certificate.
     </p>
     <label v-if="form.tls === 'requiredWithCa'">
       Path to the CA file

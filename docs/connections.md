@@ -24,11 +24,11 @@ A connection is one login on one server. Add as many as you need. The app rememb
 
 Without encryption or a tunnel, everybody on the way to the server can read your password and data, or answer in its place. The app warns about such a connection.
 
-**Required** checks that the certificate is valid for the host. MySQL makes a certificate for itself, and that one is not. You have three ways:
+**Required** checks that the certificate comes from a known authority and names the host. The certificate that MySQL makes for itself does neither. You have three ways:
 
-- copy `ca.pem` from the server, choose **Required** with your own certificate authority, and enter the path. The certificate still has to name the host
 - use an SSH tunnel
-- ask for a certificate from a known authority
+- give the server a certificate from a known authority
+- give it one from your own authority, choose **Required** with your own certificate authority, and enter the path of its file. The certificate has to name the host here too
 
 ## SSH tunnels
 

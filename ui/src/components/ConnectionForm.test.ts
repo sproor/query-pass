@@ -119,7 +119,7 @@ test('a new connection over a network is encrypted, and no encryption has a warn
   const encryption = () => form.find<HTMLSelectElement>('[name=tls]').element.value
   await form.find('[name=host]').setValue('db.example.com')
   expect(encryption()).toBe('required')
-  expect(form.text()).toContain('The certificate has to be valid')
+  expect(form.text()).toContain('The certificate of the server has to name this host')
   expect(form.find('.warning').exists()).toBe(false)
 
   await form.find('[name=usesTunnel]').setValue(true)
