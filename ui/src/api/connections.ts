@@ -83,3 +83,15 @@ export function deleteConnection(id: string): Promise<void> {
 export function reorderConnections(order: string[]): Promise<void> {
   return invoke('reorder_connections', { order })
 }
+
+export function isThisComputer(host: string): boolean {
+  return ['127.0.0.1', '::1', 'localhost'].includes(host.trim())
+}
+
+/** Whether somebody on the way to the server could read or change what is sent. */
+export function isOpenToOthers({ host, tunnel }: Pick<ConnectionSettings, 'host' | 'tunnel'>) {
+  return tunnel === null && host.trim() !== '' && !isThisComputer(host)
+}
+
+export const EXPOSED =
+  'Without encryption others on the network can read the password and all data, or answer in place of the server. Use encryption or an SSH tunnel.'

@@ -2,8 +2,10 @@
 import { computed, onMounted, ref } from 'vue'
 
 import {
+  EXPOSED,
   checkConnection,
   deleteConnection,
+  isOpenToOthers,
   listConnections,
   reorderConnections,
   toCommandError,
@@ -159,6 +161,12 @@ function select(id: string) {
               ? 'AI agents can use this connection.'
               : 'AI agents cannot see this connection.'
           }}
+        </p>
+        <p
+          v-if="selected.settings.tls.mode === 'off' && isOpenToOthers(selected.settings)"
+          class="warning"
+        >
+          {{ EXPOSED }}
         </p>
         <RightsTable v-if="selected.rights" :rights="selected.rights" />
         <p v-else>This server was not checked yet, so no query can use it automatically.</p>

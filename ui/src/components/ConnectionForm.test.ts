@@ -113,3 +113,31 @@ test('does not offer to save invalid settings', async () => {
   expect(form.text()).toContain('Local is only for a server on this computer')
   expect(form.text()).not.toContain('Save anyway')
 })
+
+test('a new connection over a network is encrypted, and no encryption has a warning', async () => {
+  const form = mount(ConnectionForm, { props: { settings: null } })
+  const encryption = () => form.find<HTMLSelectElement>('[name=tls]').element.value
+  await form.find('[name=host]').setValue('db.example.com')
+  expect(encryption()).toBe('required')
+  expect(form.text()).toContain('The certificate has to be valid')
+  expect(form.find('.warning').exists()).toBe(false)
+
+  await form.find('[name=usesTunnel]').setValue(true)
+  expect(encryption()).toBe('off')
+  expect(form.find('.warning').exists()).toBe(false)
+  await form.find('[name=usesTunnel]').setValue(false)
+  expect(encryption()).toBe('required')
+
+  await form.find('[name=tls]').setValue('off')
+  expect(form.find('.warning').text()).toContain('others on the network can read the password')
+  // The choice of the user stays.
+  await form.find('[name=host]').setValue('db2.example.com')
+  expect(encryption()).toBe('off')
+})
+
+test('an existing connection keeps its encryption and gets the warning', () => {
+  const form = mount(ConnectionForm, { props: { settings: { ...saved, tls: { mode: 'off' } } } })
+
+  expect(form.find<HTMLSelectElement>('[name=tls]').element.value).toBe('off')
+  expect(form.find('.warning').exists()).toBe(true)
+})

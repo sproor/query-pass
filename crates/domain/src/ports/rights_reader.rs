@@ -46,6 +46,12 @@ pub enum ConnectError {
     TooSlow,
     #[error("the encrypted connection failed: {0}")]
     Tls(String),
+    #[error(
+        "the server's certificate comes from an authority that this computer does not know. MySQL \
+         makes such a certificate for itself: choose the file with its authority (ca.pem from the \
+         server), or use an SSH tunnel"
+    )]
+    UnknownIssuer,
     #[error("the server offers no encrypted connection")]
     NoTls,
     #[error("the server keeps the SQL mode {0}, and with it queries would be read wrongly")]

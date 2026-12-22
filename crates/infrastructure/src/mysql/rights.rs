@@ -10,12 +10,12 @@ use query_pass_domain::{
     schema::{Catalog, Column, Database, ServerInfo, Table, TableNames, View},
     statement::{Right, Shape, TableShape},
 };
-use tokio::time::timeout;
+use tokio::time::{error::Elapsed, timeout};
 
 use super::{
     MySql,
     grants::Grants,
-    session::{query, query_with},
+    session::{Session, query, query_with, without_panic},
 };
 
 /// A server with thousands of tables needs a while, a lost network answers never.
@@ -33,10 +33,9 @@ impl<T: Tunnels + Sync> RightsReader for MySql<T> {
     ) -> Result<Catalog, ConnectError> {
         let started = Instant::now();
         let mut session = self.open(connection, password, None).await?;
-        let (catalog, unknown_grants) = timeout(READ_LIMIT, read(&mut session.conn))
-            .await
-            .map_err(|_| ConnectError::TooSlow)??;
-        session.close().await;
+        let reading = without_panic(read(&mut session.conn));
+        let (catalog, unknown_grants) =
+            finished(timeout(READ_LIMIT, reading).await, session).await?;
 
         let id = connection.id();
         if unknown_grants > 0 {
@@ -59,13 +58,25 @@ impl<T: Tunnels + Sync> RightsReader for MySql<T> {
         known: &Shape,
     ) -> Result<Standing, ConnectError> {
         let mut session = self.open(connection, password, None).await?;
-        let standing = timeout(COMPARE_LIMIT, compare(&mut session.conn, known))
-            .await
-            .map_err(|_| ConnectError::TooSlow)??;
-        session.close().await;
+        let comparing = without_panic(compare(&mut session.conn, known));
+        let standing = finished(timeout(COMPARE_LIMIT, comparing).await, session).await?;
         tracing::debug!(connection = %connection.id(), ?standing, "structure compared");
         Ok(standing)
     }
+}
+
+/// Closes the session. A broken one is cut: its server could send rows without an end.
+async fn finished<T>(
+    result: Result<Result<T, ConnectError>, Elapsed>,
+    session: Session,
+) -> Result<T, ConnectError> {
+    let result = result.unwrap_or(Err(ConnectError::TooSlow));
+    if result.is_ok() {
+        session.close().await;
+    } else {
+        session.cut();
+    }
+    result
 }
 
 type TableKey = (String, String);

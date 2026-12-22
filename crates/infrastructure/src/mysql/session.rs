@@ -1,11 +1,20 @@
-use std::time::Duration;
+use std::{
+    future::poll_fn,
+    panic::{AssertUnwindSafe, catch_unwind},
+    pin::pin,
+    task::Poll,
+    time::Duration,
+};
 
-use mysql_async::{Conn, DriverError, Error, IoError, OptsBuilder, Value, prelude::Queryable};
+use mysql_async::{
+    Conn, DriverError, Error, IoError, OptsBuilder, QueryResult, Value,
+    prelude::{FromRow, Protocol, Queryable},
+};
 use query_pass_domain::{
     ports::{Address, ConnectError, Tunnels},
     profile::{Connection, Environment, Secret},
 };
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use super::{MySql, tls};
 
@@ -14,6 +23,11 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(15);
 const KEEPALIVE: Duration = Duration::from_secs(30);
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 const ACCESS_DENIED: u16 = 1045;
+/// The structure of a server with thousands of tables needs a part of it. Only a broken or
+/// hostile server sends more.
+const MAX_ANSWER: usize = 128 * 1024 * 1024;
+/// What a value needs in memory besides its bytes.
+const CELL_COST: usize = 32;
 /// With these modes the server reads quotes, names or operators differently than the parser that
 /// has checked the statement.
 const REFUSED_MODES: [&str; 6] = [
@@ -63,7 +77,8 @@ impl<T: Tunnels + Sync> MySql<T> {
         database: Option<&str>,
     ) -> Result<Session, ConnectError> {
         let address = self.tunnels.address_for(connection).await?;
-        let opening = async {
+        let end = Instant::now() + CONNECT_LIMIT;
+        let connecting = async {
             let settings = connection.settings();
             let options = OptsBuilder::default()
                 .ip_or_hostname(address.host.clone())
@@ -75,20 +90,27 @@ impl<T: Tunnels + Sync> MySql<T> {
                 // Otherwise the driver asks the server for its socket and moves to a server with
                 // that socket on this computer. Through a tunnel that is another server.
                 .prefer_socket(false);
-            let mut conn = Conn::new(options).await.map_err(|e| connect_error(&e))?;
-            if connection.environment() == Environment::Local {
-                self.refuse_other_computer(&mut conn).await?;
-            }
-            prepare(&mut conn, database).await?;
-            Ok::<Conn, ConnectError>(conn)
+            Conn::new(options).await.map_err(|e| connect_error(&e))
         };
-        let conn = timeout(CONNECT_LIMIT, opening)
-            .await
-            .map_err(|_| ConnectError::TooSlow)??;
-        Ok(Session {
-            conn,
+        let conn = timeout_at(end, without_panic(connecting)).await;
+        let mut session = Session {
+            conn: conn.map_err(|_| ConnectError::TooSlow)??,
             _address: address,
-        })
+        };
+        let preparing = async {
+            if connection.environment() == Environment::Local {
+                self.refuse_other_computer(&mut session.conn).await?;
+            }
+            prepare(&mut session.conn, database).await
+        };
+        let prepared = timeout_at(end, without_panic(preparing)).await;
+        match prepared.unwrap_or(Err(ConnectError::TooSlow)) {
+            Ok(()) => Ok(session),
+            Err(error) => {
+                session.cut();
+                Err(error)
+            }
+        }
     }
 
     async fn refuse_other_computer(&self, conn: &mut Conn) -> Result<(), ConnectError> {
@@ -99,6 +121,23 @@ impl<T: Tunnels + Sync> MySql<T> {
         }
         Ok(())
     }
+}
+
+/// The driver panics on some answers that no real server gives.
+pub(super) async fn without_panic<T>(
+    work: impl Future<Output = Result<T, ConnectError>>,
+) -> Result<T, ConnectError> {
+    let mut work = pin!(work);
+    poll_fn(|context| {
+        // Nothing of the work is used after a panic: its connection is closed.
+        let polled = catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(context)));
+        polled.unwrap_or_else(|_| Poll::Ready(Err(unexpected())))
+    })
+    .await
+}
+
+fn unexpected() -> ConnectError {
+    ConnectError::Lost("unexpected answer of the server".to_owned())
 }
 
 async fn prepare(conn: &mut Conn, database: Option<&str>) -> Result<(), ConnectError> {
@@ -134,10 +173,10 @@ pub(super) async fn execute(conn: &mut Conn, sql: &str) -> Result<(), ConnectErr
 
 pub(super) async fn query<R>(conn: &mut Conn, sql: &str) -> Result<Vec<R>, ConnectError>
 where
-    R: mysql_async::prelude::FromRow + Send + 'static,
+    R: FromRow,
 {
-    let rows = conn.query(sql).await;
-    rows.map_err(|error| connect_error(&error))
+    let result = conn.query_iter(sql).await;
+    read_all(result.map_err(|error| connect_error(&error))?).await
 }
 
 pub(super) async fn query_with<R>(
@@ -146,13 +185,34 @@ pub(super) async fn query_with<R>(
     values: Vec<Value>,
 ) -> Result<Vec<R>, ConnectError>
 where
-    R: mysql_async::prelude::FromRow + Send + 'static,
+    R: FromRow,
 {
     if values.is_empty() {
         return query(conn, sql).await;
     }
-    let rows = conn.exec(sql, values).await;
-    rows.map_err(|error| connect_error(&error))
+    let result = conn.exec_iter(sql, values).await;
+    read_all(result.map_err(|error| connect_error(&error))?).await
+}
+
+async fn read_all<R: FromRow, P: Protocol>(
+    mut result: QueryResult<'_, '_, P>,
+) -> Result<Vec<R>, ConnectError> {
+    let mut rows = Vec::new();
+    let mut size = 0;
+    while let Some(row) = result.next().await.map_err(|e| connect_error(&e))? {
+        let values = (0..row.len()).filter_map(|index| row.as_ref(index));
+        size += values
+            .map(|value| match value {
+                Value::Bytes(bytes) => CELL_COST + bytes.len(),
+                _ => CELL_COST,
+            })
+            .sum::<usize>();
+        if size > MAX_ANSWER {
+            return Err(ConnectError::Lost("the server sent too much".to_owned()));
+        }
+        rows.push(R::from_row_opt(row).map_err(|_| unexpected())?);
+    }
+    Ok(rows)
 }
 
 /// Keeps only texts that are known to be harmless. Some errors of the driver hold rows.
@@ -167,17 +227,26 @@ pub(super) fn connect_error(error: &Error) -> ConnectError {
         Error::Driver(DriverError::ConnectionClosed) => {
             ConnectError::Lost("the server closed it".to_owned())
         }
-        Error::Driver(_) => ConnectError::Lost("unexpected answer of the server".to_owned()),
-        Error::Io(IoError::Tls(error)) => ConnectError::Tls(error.to_string()),
+        Error::Driver(_) => unexpected(),
+        Error::Io(IoError::Tls(error)) => tls_error(error.to_string()),
         // A failed handshake arrives as an error of the connection too.
         Error::Io(IoError::Io(error)) => {
             let text = error.to_string();
             if text.contains("certificate") {
-                ConnectError::Tls(text)
+                tls_error(text)
             } else {
                 ConnectError::Unreachable(text)
             }
         }
         Error::Other(_) | Error::Url(_) => ConnectError::Lost("unexpected error".to_owned()),
+    }
+}
+
+fn tls_error(text: String) -> ConnectError {
+    // The usual case: MySQL makes a certificate for itself, and nobody vouches for it.
+    if text.contains("UnknownIssuer") {
+        ConnectError::UnknownIssuer
+    } else {
+        ConnectError::Tls(text)
     }
 }

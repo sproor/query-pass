@@ -332,7 +332,11 @@ async fn tls_is_required_and_the_certificate_is_checked() {
             .open(&with(tls, host), &password, None)
             .await
             .unwrap_err();
-        assert!(matches!(error, ConnectError::Tls(_)), "{host}: {error:?}");
+        let is_expected = match host {
+            "127.0.0.1" => error == ConnectError::UnknownIssuer,
+            _ => matches!(error, ConnectError::Tls(_)),
+        };
+        assert!(is_expected, "{host}: {error:?}");
     }
     let missing = with(Tls::RequiredWithCa(file("nothing.pem")), "127.0.0.1");
     assert!(mysql().open(&missing, &password, None).await.is_err());

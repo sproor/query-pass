@@ -2,6 +2,9 @@
 import { computed, reactive, ref, watch } from 'vue'
 
 import {
+  EXPOSED,
+  isOpenToOthers,
+  isThisComputer,
   saveConnection,
   toCommandError,
   type CommandError,
@@ -25,7 +28,7 @@ const form = reactive({
   password: '',
   usesTunnel: old?.tunnel != null,
   tunnel: old?.tunnel ?? '',
-  tls: old?.tls.mode ?? 'off',
+  tls: old?.tls.mode ?? 'required',
   caFile: old?.tls.mode === 'requiredWithCa' ? old.tls.caFile : '',
   availableToAgents: old?.availableToAgents ?? false,
 })
@@ -33,11 +36,21 @@ const busy = ref(false)
 const error = ref<CommandError | null>(null)
 
 /** Only decides what the form offers. Rust checks it again and has the last word. */
-const canBeLocal = computed(
-  () => !form.usesTunnel && ['127.0.0.1', '::1', 'localhost'].includes(form.host.trim()),
-)
+const canBeLocal = computed(() => !form.usesTunnel && isThisComputer(form.host))
 watch(canBeLocal, (possible) => {
   if (!possible) form.environment = 'prod'
+})
+/** Without encryption everybody on the way could read the password. */
+const isExposed = computed(() =>
+  isOpenToOthers({ host: form.host, tunnel: form.usesTunnel ? form.tunnel : null }),
+)
+/** Where nobody else is on the way, a new connection needs none. The user's choice stays. */
+const isChosen = ref(old !== null)
+const suggested = computed(() =>
+  form.usesTunnel || isThisComputer(form.host) ? 'off' : 'required',
+)
+watch(suggested, (suggested) => {
+  if (!isChosen.value) form.tls = suggested
 })
 // An answer to the old values says nothing about the new ones.
 watch(form, () => (error.value = null))
@@ -144,12 +157,17 @@ async function save(withoutCheck: boolean) {
 
     <label>
       Encryption
-      <select v-model="form.tls" name="tls">
+      <select v-model="form.tls" name="tls" @change="isChosen = true">
         <option value="off">Off</option>
         <option value="required">Required</option>
         <option value="requiredWithCa">Required, with my own certificate authority</option>
       </select>
     </label>
+    <p v-if="form.tls === 'off' && isExposed" class="warning" role="alert">{{ EXPOSED }}</p>
+    <p v-else-if="form.tls === 'required' && isExposed" class="muted">
+      The certificate has to be valid for this host. The one that MySQL makes for itself is not:
+      choose your own certificate authority for it, or use a tunnel.
+    </p>
     <label v-if="form.tls === 'requiredWithCa'">
       Path to the CA file
       <input v-model="form.caFile" name="caFile" required placeholder="/etc/ssl/certs/ca.pem" />

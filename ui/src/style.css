@@ -115,6 +115,7 @@ input[type='checkbox'] {
   color: var(--muted);
 }
 
-.error {
+.error,
+.warning {
   color: var(--danger);
 }
