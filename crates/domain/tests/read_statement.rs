@@ -233,6 +233,26 @@ fn refuses_into_and_locks_at_every_level() {
     }
 }
 
+/// The parser stops at END and returns what it has read so far.
+#[test]
+fn refuses_text_that_the_parser_skips() {
+    for sql in [
+        "SELECT 1 END",
+        "SELECT 1 END INTO OUTFILE '/tmp/x'",
+        "SELECT id FROM users END WHERE SLEEP(5)",
+        "SELECT id FROM users END FOR UPDATE",
+        "SELECT id FROM users END JOIN orders",
+        "EXPLAIN SELECT 1 END INTO OUTFILE '/tmp/x'",
+    ] {
+        assert!(
+            matches!(refuse(sql), StatementError::Unreadable(_)),
+            "{sql}"
+        );
+    }
+    accept("SELECT CASE WHEN 1 THEN 2 END AS `end` FROM users");
+    accept("SELECT DISTINCTROW id FROM users");
+}
+
 #[test]
 fn refuses_functions_that_are_not_on_the_list() {
     let unknown = |name: &str| StatementError::UnknownFunction(name.to_owned());
@@ -379,6 +399,7 @@ fn names_from_with_are_not_tables() {
         refuse("WITH a AS (SELECT 1) SELECT * FROM A"),
         StatementError::AmbiguousName("A".to_owned())
     );
+    refuse("WITH `u\u{17f}ers` AS (SELECT 1) SELECT * FROM users");
 }
 
 #[test]

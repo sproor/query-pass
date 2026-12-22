@@ -129,6 +129,15 @@ fn several_statements_are_counted() {
     assert_eq!(parse("SELECT 1;").unwrap().len(), 1);
 }
 
+/// `parse_sql` gives no sign that a part of the text was left out.
+#[test]
+fn text_after_the_word_end_is_silently_ignored() {
+    let statements = parse("SELECT 1 END INTO OUTFILE '/tmp/x'").unwrap();
+
+    assert_eq!(statements.len(), 1);
+    assert_eq!(statements[0].to_string(), "SELECT 1");
+}
+
 #[test]
 fn into_a_variable_is_kept_when_it_comes_before_from() {
     assert!(select("SELECT id INTO @x FROM t").into.is_some());

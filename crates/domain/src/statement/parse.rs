@@ -4,7 +4,7 @@
 //! walking it, on a normal stack ends the whole process. So the text is limited, everything
 //! happens on a thread with a large stack, and a tree never leaves that thread.
 
-use std::{ops::Range, thread};
+use std::{collections::HashMap, ops::Range, thread};
 
 use sqlparser::{
     ast::Statement,
@@ -17,6 +17,9 @@ use super::{dialect::MySql, error::StatementError};
 const STACK_SIZE: usize = 64 * 1024 * 1024;
 /// Literals, commas and parentheses are not counted: long lists are harmless, long chains are not.
 const MAX_TOKENS: usize = 3000;
+
+/// The parser keeps this one as `DISTINCT`, which means the same.
+const REPLACED_WORD: &str = "DISTINCTROW";
 
 /// Runs `work` where a deep tree is safe. The result must not hold any part of a tree.
 pub(crate) fn on_large_stack<T: Send>(
@@ -75,10 +78,43 @@ impl<'a> Source<'a> {
             return Err(StatementError::TooLong);
         }
 
-        Parser::new(&MySql::new())
-            .with_tokens_with_locations(self.tokens.clone())
+        let dialect = MySql::new();
+        let mut parser = Parser::new(&dialect).with_tokens_with_locations(self.tokens.clone());
+        let statements = parser
             .parse_statements()
-            .map_err(|error| StatementError::Unreadable(error.to_string()))
+            .map_err(|error| StatementError::Unreadable(error.to_string()))?;
+        // At the word END the parser stops without an error. For MySQL it can be an alias, and
+        // the rest of the text still runs.
+        let is_complete = parser.peek_token_ref().token == Token::EOF;
+        if !is_complete || !self.is_covered_by(&statements)? {
+            return Err(StatementError::Unreadable(
+                "a part of it was not understood".to_owned(),
+            ));
+        }
+        Ok(statements)
+    }
+
+    /// Whether every word of the text is still there when the tree is written out again. The
+    /// parser must not skip anything in silence, whatever the place.
+    fn is_covered_by(&self, statements: &[Statement]) -> Result<bool, StatementError> {
+        let mut written = HashMap::new();
+        for statement in statements {
+            for word in words(&Source::read(&statement.to_string())?.tokens) {
+                *written.entry(word).or_insert(0_usize) += 1;
+            }
+        }
+        Ok(words(&self.tokens).all(|word| {
+            if word == REPLACED_WORD {
+                return true;
+            }
+            match written.get_mut(&word) {
+                Some(count) if *count > 0 => {
+                    *count -= 1;
+                    true
+                }
+                _ => false,
+            }
+        }))
     }
 
     pub(super) fn tokens(&self) -> &[TokenWithSpan] {
@@ -105,6 +141,15 @@ impl<'a> Source<'a> {
             })
             .unwrap_or(self.text.len())
     }
+}
+
+/// Unquoted words without regard to case.
+fn words(tokens: &[TokenWithSpan]) -> impl Iterator<Item = String> {
+    tokens.iter().filter_map(|token| match &token.token {
+        Token::Word(word) if word.quote_style.is_none() => Some(word.value.to_uppercase()),
+        Token::Word(word) => Some(word.value.clone()),
+        _ => None,
+    })
 }
 
 pub(super) fn is_literal(token: &Token) -> bool {

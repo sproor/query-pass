@@ -140,6 +140,8 @@ fn unreadable_statements_say_so() {
         "SELECT id FROM users INTO OUTFILE '/tmp/x'",
         "SELECT id FROM users LOCK IN SHARE MODE",
         "SELECT 'open",
+        "SELECT 1 END INTO OUTFILE '/tmp/x'",
+        "SELECT id FROM users END FOR UPDATE",
         "HANDLER users OPEN",
     ] {
         assert!(

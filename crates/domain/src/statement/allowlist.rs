@@ -27,12 +27,12 @@ pub(super) struct Findings {
 }
 
 /// The query inside a statement, when the statement is a query or an `EXPLAIN` without options.
-pub(super) enum Read<'a> {
+pub(crate) enum Read<'a> {
     Query(&'a Query),
     Explain(&'a Query),
 }
 
-pub(super) fn read(statement: &Statement) -> Result<Read<'_>, StatementError> {
+pub(crate) fn read(statement: &Statement) -> Result<Read<'_>, StatementError> {
     match statement {
         Statement::Query(query) => Ok(Read::Query(query)),
         Statement::Explain {
@@ -429,7 +429,7 @@ impl Walker {
                 return;
             }
             // Whether MySQL takes this for the WITH name depends on a setting of the server.
-            let similar = |name: &String| name.to_lowercase() == table.name.to_lowercase();
+            let similar = |name: &String| fold(name) == fold(&table.name);
             if self.with_names.iter().any(similar) {
                 self.refuse(StatementError::AmbiguousName(table.name.clone()));
             }
@@ -865,6 +865,12 @@ impl Walker {
             .all(|part| matches!(part, ObjectNamePart::Identifier(_)));
         self.require(plain && name.0.len() <= 3, "this form of a name");
     }
+}
+
+/// Makes names equal that some rule for comparing letters could take for equal: a long s and an s,
+/// the Kelvin sign and a k.
+fn fold(name: &str) -> String {
+    name.to_uppercase().to_lowercase()
 }
 
 fn is_reserved(function: &str) -> bool {

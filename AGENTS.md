@@ -15,7 +15,7 @@ query-pass is a local Linux desktop app that runs SQL against several MySQL logi
 
 ## Project Structure
 
-The workspace, the checks and the test server exist. The crates have no application code yet.
+The safety rules in `crates/domain` are done. The other crates have no application code yet.
 
 ```
 query-pass/
@@ -49,6 +49,7 @@ After cloning, restore the skills with `npx skills install`.
 |---------|--------------|
 | `npm --prefix ui run tauri dev` | Starts the app |
 | `cargo run -p query-pass-testkit --example serve` | Starts two MySQL servers with sample data until Ctrl-C |
+| `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` | Shows what the rules make of an agent's statement |
 | `cargo test --workspace` | Runs all Rust tests; they start their own MySQL |
 | `scripts/check-layers.sh` | Checks the dependency rules from `ARCHITECTURE.md` |
 

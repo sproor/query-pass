@@ -1,0 +1,14 @@
+//! Where result columns come from and what an agent sees of them.
+
+mod apply;
+mod db_error;
+mod decide;
+mod format;
+mod origin;
+mod rules;
+mod scope;
+
+pub use db_error::error_text;
+pub use decide::{Masking, Treatment, decide};
+pub use origin::{Analysis, ColumnRef, Origin, analyse};
+pub use rules::{Exception, Kind, Pattern, Rule, RuleError, Rules};

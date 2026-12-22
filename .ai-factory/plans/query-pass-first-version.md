@@ -62,14 +62,16 @@ Checked on 2026-12-22 against the published sources of the named versions. Rows 
 | With the MySQL dialect, `sqlparser` 0.64 expands `/*!NNNNN ... */` into ordinary tokens and ignores the version number. The syntax tree does not show that a comment was there. MySQL may skip the same text | `src/tokenizer.rs`, `tokenize_comment_hints` | The parser cannot be asked "was there an executable comment?". The comment must be found in the token stream before parsing, with that expansion switched off (Task 7) |
 | `sqlparser` keeps `/*+ ... */` in `optimizer_hints` only right after `SELECT`, `INSERT`, `UPDATE`, `DELETE`. Elsewhere it is silently skipped | `src/parser/mod.rs`, `maybe_parse_optimizer_hints` | Hints are also refused from the token stream |
 | `sqlparser` cannot read some valid MySQL at all: `INTO OUTFILE` and `INTO DUMPFILE`, `INTO @x` after `FROM`, `LOCK IN SHARE MODE`, `FOR UPDATE OF` with several tables, `EXPLAIN FORMAT=TRADITIONAL`, units such as `MINUTE_SECOND` in `INTERVAL`, the function `INTERVAL()`, `TABLE t`. `INTO @x` before `FROM` is read and kept | experiment, `parser_behaviour.rs` | Agents are refused all of them. In the user's editor they are unreadable: a profile picked by hand and a confirmation (Task 8) |
+| At the word `END` after a statement `sqlparser` stops and returns what it has read, with no error. For MySQL `END` can be an alias, so `SELECT 1 END INTO OUTFILE '/tmp/x'` looked like `SELECT 1` | `src/parser/mod.rs` `parse_statements`; found by trying every MySQL keyword in many places | The parser must reach the end of the text, and every word of the text must still be there when the tree is written out again (Task 7) |
 | `derive_dialect!` can switch off one dialect feature and keep the MySQL type identity | `src/dialect/mod.rs` | No hand-written dialect wrapper is needed |
 | `sqlparser` ends the `--` marker on Unicode whitespace; MySQL uses ASCII whitespace and control characters | `src/tokenizer.rs` | Agent SQL with any comment, control character or non-ASCII whitespace outside a string is refused |
 | `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES` and similar SQL modes change how the server reads quotes | `sql/sql_lex.cc` | The session's `sql_mode` is cleaned before any query (Task 15) |
 | For a subquery in `FROM` or a CTE, merged or materialized, MySQL reports the real table but the column's **alias**: `SELECT id FROM (SELECT DISTINCT email AS id FROM users) t` looks like `users.id` | `sql/sql_tmp_table.cc` `create_tmp_field_from_field`; `sql/item.cc` `Item_field::set_field` | Metadata alone would leak. SQL analysis is the main source, metadata may only add a mask (Tasks 10, 11) |
 | For `UNION` and expressions MySQL reports no table; the column name it gives is the alias. For a view it reports the view, not the table under it | `sql/item.cc`, `init_make_field`, `Item_view_ref` | Views are analysed through their definition |
 | `information_schema.COLUMNS.PRIVILEGES` uses the session's active roles | `sql/item_strfunc.cc`, `sql_authorization.cc` `fill_effective_table_privileges` | After `SET ROLE ALL` it gives true rights per column, with no parsing of `SHOW GRANTS` for `SELECT`, `INSERT`, `UPDATE` |
-| MySQL changes an alias of a derived table: it drops a space at the start and reads backslash escapes, so `email AS ' id'` and `email AS 'i\d'` both give a column `id`. An inner query can use an alias of the outer `SELECT` list, but a real column of the same name wins | experiment | A name that is not plain ASCII letters, digits, `_` and `$` counts as unknown and can match anything (Task 10) |
+| MySQL changes an alias of a derived table: it drops a space at the start and reads backslash escapes, so `email AS ' id'` and `email AS 'i\d'` both give a column `id`. An inner query can use an alias of the outer `SELECT` list, but a real column of the same name wins | experiment | A name that is not plain ASCII letters, digits, `_` and `$`, or an alias written as a string, counts as unknown and can match anything (Task 10) |
 | `` `COUNT`(x) ``, `COUNT (x)` and `SUBSTRING (x, 1)` call a stored function. `CONCAT (x)` does not. Names may start with a digit: `1e5x` and `0x4g` are names for MySQL and a literal with an alias for the parser | experiment | Checked in the token stream (Task 7) |
+| `RIGHT JOIN ... ON` inside a join with `USING` or `NATURAL` gives its columns in another order than alone | experiment, found by random queries | Such a join gives `Unknown` for every column (Task 10) |
 | A `WITH` name depends on case like a table name. Inside its own definition, without `RECURSIVE`, it means the real table | experiment | Names that differ only in case are refused (Task 7) |
 | Without `SHOW VIEW`, `information_schema.VIEWS.VIEW_DEFINITION` is an empty string, not `NULL` | experiment, `server_behaviour.rs` | An empty definition means "cannot be read" (Task 15) |
 | `SHOW GRANTS` without `USING` includes the active roles | `sql_authorization.cc` `mysql_show_grants` | Used only for `DELETE` and structure changes |
@@ -238,7 +240,7 @@ Result: `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` print
   - Verify: `cargo test -p query-pass-domain --test resolve_tables --test select_profile`, then the `inspect` example with two sample profiles
   - Logging: `DEBUG` with the number of candidates and the decision
 
-- [ ] **Task 10: Where each result column comes from**
+- [x] **Task 10: Where each result column comes from**
   - Files: `crates/domain/src/masking/{mod.rs,origin.rs,scope.rs}`, `crates/domain/tests/column_origin.rs`
   - Do: walk the syntax tree with the catalog and give each result column one origin: `Direct(database, table, column)`, `Computed` with the set of columns used, `Safe` (literals, `COUNT`, `EXISTS`), or `Unknown`. Cover wildcards, aliases, joins with `USING`, subqueries, CTE, `UNION` (joined by position), window functions, scalar subqueries and views through their definition. A view without a readable definition, a recursive CTE that touches personal data and a name that is not in the catalog give `Unknown`. A column joined from different origins is `Computed`. `*` over `USING` or `NATURAL JOIN` gives the joined columns first, in the left table's order, then the rest of the left table, then the rest of the right one; for `RIGHT JOIN` the two tables swap places. A join shape whose order is not covered gives `Unknown` for every column. `INVISIBLE` columns are not part of `*`. An alias column list or a `UNION` half of a different length gives `Unknown`.
   - Result: `analyse(statement, catalog)` returns the origin of each result column, and the set of all columns named anywhere in the statement (`WHERE`, `JOIN`, `GROUP BY`, `HAVING`, `ORDER BY`, subqueries), with a mark when one cannot be resolved
@@ -247,8 +249,8 @@ Result: `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` print
   - Verify: `cargo test -p query-pass-domain --test column_origin`, then the `inspect` example
   - Logging: `DEBUG` with the count of each origin type
 
-- [ ] **Task 11: Masking**
-  - Files: `crates/domain/src/masking/{rules.rs,format.rs,decide.rs,apply.rs,db_error.rs}`, `crates/domain/tests/{masking_rules.rs,masking_leaks.rs}`
+- [x] **Task 11: Masking**
+  - Files: `crates/domain/src/masking/{rules.rs,format.rs,decide.rs,apply.rs,db_error.rs}`, `crates/domain/src/result.rs`, `crates/domain/tests/{masking_rules.rs,masking_leaks.rs}`, `crates/testkit/tests/masking_on_server.rs`
   - Do:
     - `rules.rs`: name rules with `*`, case-insensitive, each with a kind (email, name, phone, address, secret). Exceptions by `table.column` or `database.table.column`. The strictest kind wins. Defaults cover `email`, `*_email`, `name`, `first_name`, `last_name`, `middle_name`, `full_name`, `phone`, `*_phone`, `mobile`, `address`, `*_address`, `street`, `postcode`, `token`, `*_token`, `password`, `*_password`, `*_hash`, `secret`, `*_secret`, `api_key`, `iban`, `card_number`, `passport`, `birth_date`, `ip_address`.
     - `format.rs`: the partial forms from the user's answer. A value too short or in an unexpected form becomes `[masked]`. `NULL` stays `NULL`.
@@ -257,7 +259,7 @@ Result: `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` print
   - Result: `mask(rows, origins, metadata, rules) -> rows`
   - Depends on: 10
   - Tests: each format with normal, short, empty and `NULL` values; `products.name` is shown after an exception; every query from Task 10 with real-looking invented values, checking that no original value appears anywhere in the output; metadata that contradicts the analysis in both directions; `SELECT id FROM users WHERE UUID_TO_BIN(email) IS NULL` gives an error without the address; a traditional `EXPLAIN` stays readable and a `TREE` one is masked
-  - Verify: `cargo test -p query-pass-domain --test masking_rules --test masking_leaks`, then the `inspect` example shows the mask for each column
+  - Verify: `cargo test -p query-pass-domain --test masking_rules --test masking_leaks`, `cargo test -p query-pass-testkit --test masking_on_server` (attacks, every keyword and random queries against a real server), then the `inspect` example shows the mask for each column
   - Logging: `DEBUG` with the number of masked columns, never the values
 <!-- Commit checkpoints: after 9, after 11 -->
 
