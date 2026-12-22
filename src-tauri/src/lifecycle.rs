@@ -1,0 +1,100 @@
+//! How the app starts, stays in the background and ends.
+
+use std::time::Duration;
+
+use query_pass_application::activity_log::expire;
+use query_pass_infrastructure::clock::SystemClock;
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent, async_runtime::spawn};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    time::sleep,
+};
+
+use crate::{
+    composition::Services,
+    tray,
+    windows::{self, ApprovalScreen},
+};
+
+/// Starts without a window, for agents.
+pub const BACKGROUND: &str = "--background";
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub fn is_background(arguments: impl IntoIterator<Item = String>) -> bool {
+    arguments.into_iter().any(|argument| argument == BACKGROUND)
+}
+
+pub(crate) fn started(app: &AppHandle, is_background: bool) -> tauri::Result<()> {
+    let services = app.state::<Services>();
+    services.desk.use_screen(ApprovalScreen::new(app));
+    tray::build(app)?;
+    if !is_background {
+        windows::show_main(app);
+    }
+
+    let handle = app.clone();
+    spawn(async move {
+        if let Err(error) = asked_to_end().await {
+            tracing::warn!(%error, "the app will not notice when the session ends");
+            return;
+        }
+        handle.exit(0);
+    });
+
+    let store = services.store.clone();
+    spawn(async move {
+        loop {
+            // The storage has logged the reason.
+            let _ = expire(&store, &SystemClock).await;
+            sleep(DAY).await;
+        }
+    });
+    Ok(())
+}
+
+/// The end of the session or Ctrl-C. Without this the tunnels would stay behind.
+async fn asked_to_end() -> std::io::Result<()> {
+    let mut signals = [
+        signal(SignalKind::terminate())?,
+        signal(SignalKind::interrupt())?,
+        signal(SignalKind::hangup())?,
+    ];
+    let [terminate, interrupt, hang_up] = &mut signals;
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = interrupt.recv() => {}
+        _ = hang_up.recv() => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn on_event(app: &AppHandle, event: RunEvent) {
+    match event {
+        // No code means that the last window was closed. The tray icon stays.
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } => api.prevent_exit(),
+        RunEvent::WindowEvent { label, event, .. } => on_window_event(app, &label, &event),
+        RunEvent::Exit => app.state::<Services>().close(),
+        _ => {}
+    }
+}
+
+fn on_window_event(app: &AppHandle, label: &str, event: &WindowEvent) {
+    match (label, event) {
+        // Running statements and their results stay.
+        (windows::MAIN, WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            if let Some(window) = app.get_webview_window(windows::MAIN) {
+                let _ = window.hide();
+            }
+        }
+        (windows::APPROVAL, WindowEvent::CloseRequested { .. }) => {
+            app.state::<Services>().desk.refuse_all();
+        }
+        (windows::APPROVAL, WindowEvent::Destroyed) => {
+            app.state::<Services>().desk.window_gone();
+        }
+        _ => {}
+    }
+}

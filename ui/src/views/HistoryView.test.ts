@@ -10,6 +10,7 @@ function entry(id: number, changes: Partial<HistoryEntry> = {}): HistoryEntry {
     id,
     at: 1_798_000_000_000,
     connection: 'Main',
+    environment: 'prod',
     sql: `SELECT ${id}`,
     outcome: 'succeeded',
     error: null,
@@ -30,12 +31,13 @@ beforeEach(() => {
 test('shows how each query ended and opens one again', async () => {
   found = [
     entry(2, { sql: 'DELETE FROM <b>users</b>', outcome: 'unknown' }),
-    entry(1, { outcome: 'failed', error: 'MySQL error 1054' }),
+    entry(1, { outcome: 'failed', error: 'MySQL error 1054', environment: 'local' }),
   ]
   const view = mount(HistoryView)
   await flushPromises()
 
   expect(view.text()).toContain('Result unknown')
+  expect(view.findAll('.badge').map((badge) => badge.text())).toEqual(['Prod', 'Local'])
   expect(view.text()).toContain('MySQL error 1054')
   expect(view.find('pre b').exists()).toBe(false)
   await view.find('li button').trigger('click')

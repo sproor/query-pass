@@ -53,6 +53,7 @@ fn catalog() -> Catalog {
                     name: "email".to_owned(),
                     invisible: true,
                     generated: None,
+                    is_text: true,
                     rights: [Right::Select, Right::Update].into(),
                 }],
             }],

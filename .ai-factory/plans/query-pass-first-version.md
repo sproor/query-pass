@@ -114,7 +114,8 @@ Checked on 2026-12-22 against the published sources of the named versions. Rows 
 | Claude Code 2.1.334 and Codex 0.179.0 both wait for a 150-second answer with default settings. Codex documents a default of 60 seconds for `tool_timeout_sec`; this version does not stop there, with or without progress reports. A limit that is set is kept, and progress does not extend it | experiment, `slow_tool.rs` | `tool_timeout_sec = 180` stays in the README for Codex, so the wait does not depend on its version |
 | Both agents ask for progress. When either gives up, it sends `notifications/cancelled` at once, and `RequestContext::ct` is cancelled | experiment, `slow_tool.rs` | An abandoned request can close its approval (Tasks 23, 24, 28) |
 | A Tauri process with a tray icon and no windows stays alive, also after its last window closes, when `ExitRequested` without a code is prevented. `AppHandle::exit` carries a code and still works. The desktop accepts the tray icon from both `libappindicator` and `linux-ksni`; a new window reports that it got the focus | experiment, `approval_probe.rs` | Task 24 is built as planned. The choice of the tray feature waits for the user's check |
-| `tauri-plugin-notification` 2.8.1 can report a click but cannot set the urgency; `notify-rust` can do both. GNOME closes a notification when the connection that sent it ends | crate source, `src/desktop.rs` | The app uses `notify-rust` directly and keeps the handle while the request waits (Task 24) |
+| `tauri-plugin-notification` 2.8.1 can report a click but cannot set the urgency. GNOME lets only the connection that has shown a notification close it, and `notify-rust` gives its connection away while it waits for a click | crate source; experiment in a headless GNOME session | The app talks to the notification service itself, through the connection that GTK shares in the process (Task 24) |
+| Several calls of `WebviewWindowBuilder::build` with the same label at the same moment open several windows | experiment | The approval desk decides who opens the window (Task 24) |
 | MySQL 8.0.46 is installed here, and its AppArmor profile lets the owner use `/tmp` | `/etc/apparmor.d/usr.sbin.mysqld` | Tests can start their own server without Docker. The GitHub runner image has MySQL 8.0.46 as well |
 
 ## Decisions Made in This Plan
@@ -419,27 +420,27 @@ Result: `cargo run -p query-pass --example agent_request -- prod "SELECT ..."` s
   - Verify: `cargo test -p query-pass-application --test agent_query`
   - Logging: `INFO` for received, approved, refused and answered with the entry id; `ERROR` when the log cannot be written
 
-- [ ] **Task 24: Background mode, tray and approval window**
-  - Files: `src-tauri/src/{main.rs,tray.rs,approval.rs,lifecycle.rs}`, `src-tauri/src/commands/approval.rs`, `src-tauri/capabilities/approval.json`, `ui/approval.html`, `ui/src/approval/{main.ts,ApprovalWindow.vue}`, `src-tauri/examples/agent_request.rs`
-  - Do: `query-pass --background` starts without a window. `tauri-plugin-single-instance` keeps one process; a second start shows the main window. Closing the main window hides it. The tray shows the masking state and has "Open", "Turn masking on" and "Quit". The approval window follows the result of Task 5: a new window plus a critical notification. It lists every waiting request with the agent's name, profile, server, database, masking state, full SQL and its own 2-minute countdown. Approve is inactive for the first second and has no initial focus or shortcut. Closing the window refuses everything in it. Rows never move while the window is open: an answered, expired or cancelled request stays in its place, marked and without buttons, and new requests are added at the end. The window closes when nothing is waiting. Until Task 27 the `agent_request` example runs the app through its library. The window has permission only for its two commands.
+- [x] **Task 24: Background mode, tray and approval window**
+  - Files: `src-tauri/src/{lib.rs,tray.rs,windows.rs,notification.rs,approval.rs,approval_tests.rs,lifecycle.rs}`, `src-tauri/src/commands/approval.rs`, `src-tauri/capabilities/approval.json`, `ui/approval.html`, `ui/src/approval/{main.ts,ApprovalWindow.vue,ApprovalCard.vue}`, `ui/src/{text.ts,components/SafeText.vue}`, `src-tauri/tests/capabilities.rs`, `src-tauri/examples/agent_request.rs`
+  - Do: `query-pass --background` starts without a window. `tauri-plugin-single-instance` keeps one process; a second start shows the main window. Closing the main window hides it. The tray shows the masking state and has "Open", "Turn masking on" and "Quit". The approval window follows the result of Task 5: a new window plus a critical notification. It lists every waiting request with the agent's name, profile, server, database, masking state, full SQL and its own 2-minute countdown. Approve is inactive for the first second and has no initial focus or shortcut. Closing the window refuses everything in it. Rows never move while the window is open: an answered, expired or cancelled request stays in its place, marked and without buttons, and new requests are added at the end. The window closes when nothing is waiting. In every text from an agent, characters that nobody sees or that turn the text around are written as `\u202e`, and letters outside plain ASCII are marked. A statement that does not fit must be scrolled to its end before it can be approved. The notification holds neither the statement nor any name, because a locked screen shows it. The window asks for its cards again and again, so it needs no permission for events. "Quit", the end of the session and Ctrl-C refuse everything that waits, stop what runs and close the tunnels. Until Task 27 the `agent_request` example runs the app through its library. The window has permission only for its two commands.
   - Result: approval works from any application the user is in
   - Depends on: 5, 16, 23
   - Tests: Rust: several requests at once are answered separately, a late answer is ignored, closing refuses, quitting the app refuses; Vitest: SQL with HTML inside is shown as text, the first-second lock, the countdown; a request cancelled or answered right before a click does not put another Approve button in its place; a test reads the capability file and fails if the approval window gains a command
   - Verify: the `agent_request` example against the disposable server (`--example serve`): approve, refuse, wait 2 minutes, cancel, send three at once
   - Logging: `INFO` for window opened, answered, expired, with the entry id
 
-- [ ] **Task 25: Masking settings**
-  - Files: `ui/src/views/MaskingView.vue`, `src-tauri/src/commands/masking.rs`, `crates/application/src/masking_settings.rs`
-  - Do: edit rules and exceptions, and see which real columns each rule hides and which text columns are not covered. A switch turns masking off for 30 minutes with a countdown. The switch exists only here; the tray can only turn masking on.
+- [x] **Task 25: Masking settings**
+  - Files: `ui/src/views/MaskingView.vue`, `src-tauri/src/commands/masking.rs`, `ui/src/api/masking.ts`, `crates/application/src/masking_settings.rs`
+  - Do: edit rules and exceptions, and see which real columns each rule hides and which text columns are not covered. A switch turns masking off for 30 minutes with a countdown. The switch exists only here; the tray can only turn masking on. While it is off, the tray and every screen say so. What the rules do is shown before they are saved. Columns of views are left out of the lists, because they are hidden by what is behind them.
   - Result: the user can see and correct what agents receive
   - Depends on: 23, 24
   - Tests: a new rule applies to the next query; an invalid pattern is refused; the off switch ends by itself; no agent request can reach these commands
   - Verify: a Rust test adds an exception and repeats the same agent request; the screen itself is in "Checks by the User"
   - Logging: `INFO` when masking is turned off, on and when it returns by itself
 
-- [ ] **Task 26: Activity log screen**
-  - Files: `ui/src/views/ActivityLogView.vue`, `ui/src/components/LogEntry.vue`, `src-tauri/src/commands/activity_log.rs`
-  - Do: a list by time with agent, environment, outcome, duration and row count; filters by environment and outcome; an entry shows the SQL and the exact answer as plain text. Unfinished entries are marked.
+- [x] **Task 26: Activity log screen**
+  - Files: `ui/src/views/ActivityLogView.vue`, `ui/src/components/LogEntry.vue`, `ui/src/api/activity.ts`, `src-tauri/src/commands/activity.rs`
+  - Do: a list by time with agent, environment, outcome, duration and row count; filters by environment and outcome; an entry shows the SQL and the exact answer as plain text. Unfinished entries and answers with real values are marked.
   - Result: the user can see everything any agent asked and received
   - Depends on: 23
   - Tests: Vitest: HTML in SQL and in results is shown as text; paging; Rust: entries older than 30 days are gone
@@ -541,6 +542,8 @@ Done once, after Task 33, without an AI session looking at real data. The implem
 - `EXPLAIN` is available to agents only in its table form.
 - Some valid MySQL cannot be read by the parser, for example `INTERVAL '1:30' MINUTE_SECOND` and `TABLE t`. Agents are refused; the user picks the profile by hand and confirms.
 - The body of a procedure, function, trigger or event is not looked into. Such a statement always needs a connection picked by hand and a confirmation. If the app does not understand where a body ends, it takes the text to its end.
+- If the app is killed with `SIGKILL`, an open `ssh` tunnel can stay behind until its connection ends. All other ways to end the app close it.
+- Letters that look like Latin ones are marked in the approval window, but the user has to notice the mark.
 - Views are checked against the remembered structure. If somebody changes a view on the server after the last check, an agent's query runs the new one; the read-only session still stops changes.
 - The other one: `EXPLAIN` of a view can choose a login without rights on the tables under the view. The server then refuses it.
 - The editor has no transactions across several statements.

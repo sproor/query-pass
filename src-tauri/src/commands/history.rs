@@ -1,6 +1,7 @@
 use query_pass_domain::{
     history::{Outcome, SavedEntry},
     ports::HistoryStore,
+    profile::Environment,
 };
 use serde::Serialize;
 use tauri::State;
@@ -17,6 +18,8 @@ pub struct HistoryView {
     /// Milliseconds since 1970.
     at: i64,
     connection: String,
+    /// `None` for entries of the first versions.
+    environment: Option<Environment>,
     sql: String,
     outcome: &'static str,
     error: Option<String>,
@@ -46,6 +49,7 @@ impl From<SavedEntry> for HistoryView {
             id,
             at: entry.at,
             connection: entry.profile_name,
+            environment: entry.environment,
             sql: entry.sql,
             outcome,
             error,

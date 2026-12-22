@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "approval",
+  "description": "The approval window can see the questions and answer them, and nothing else",
+  "windows": ["approval"],
+  "permissions": ["allow-waiting-approvals", "allow-answer-approval"]
+}

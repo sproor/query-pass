@@ -70,6 +70,7 @@ pub async fn read_catalog(conn: &mut Conn) -> Catalog {
             name: column,
             invisible: extra.contains("INVISIBLE"),
             generated: Some(expression).filter(|text| !text.is_empty()),
+            is_text: true,
             rights: [Right::Select].into(),
         });
     }

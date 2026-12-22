@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 
 import { toCommandError } from '../api/connections'
 import { listHistory, type HistoryEntry } from '../api/query'
+import EnvironmentBadge from '../components/EnvironmentBadge.vue'
 
 const emit = defineEmits<{ open: [sql: string] }>()
 
@@ -53,6 +54,7 @@ function time(at: number) {
       <li v-for="entry in entries" :key="entry.id">
         <header>
           <strong :class="entry.outcome">{{ OUTCOMES[entry.outcome] }}</strong>
+          <EnvironmentBadge v-if="entry.environment" :environment="entry.environment" />
           <span>{{ entry.connection }}</span>
           <time class="muted">{{ time(entry.at) }}</time>
           <button @click="emit('open', entry.sql)">Open in a new tab</button>

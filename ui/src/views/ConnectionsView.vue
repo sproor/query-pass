@@ -118,7 +118,8 @@ function select(id: string) {
           </li>
         </ol>
         <p v-if="connections.length > 1" class="muted">
-          When several connections fit a query, the first in this list is used.
+          When several connections fit, a read goes to a read-only server if there is one.
+          Otherwise the first in this list is used.
         </p>
       </section>
 

@@ -165,6 +165,7 @@ pub fn column(name: &str, rights: &[Right]) -> Column {
         name: name.to_owned(),
         invisible: false,
         generated: None,
+        is_text: true,
         rights: rights.iter().copied().collect(),
     }
 }

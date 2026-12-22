@@ -14,6 +14,7 @@
   --on-prod: light-dark(#ffffff, #241400);
   --soft: light-dark(#eef1f3, #262c30);
   --selected: light-dark(#cfe3f3, #2b4a5e);
+  --marked: light-dark(#ffe08a, #6b5410);
   --mono: ui-monospace, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace;
   font: 14px/1.45 system-ui, sans-serif;
   color: var(--text);
@@ -32,6 +33,11 @@ body,
 
 body {
   margin: 0;
+}
+
+/* WebKit draws text in a scrolled area bolder when nothing opaque is behind it. */
+main {
+  background: var(--page);
 }
 
 h1,

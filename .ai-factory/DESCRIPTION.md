@@ -44,7 +44,7 @@ It solves two problems:
 - Agents can list tables and columns in both environments without approval. The answer comes from the remembered structure, not from the server.
 - The agent names the environment in every call.
 - `Local` queries run at once. Every `Prod` query waits for the user in a small approval window that shows the SQL, the profile and the masking state. No answer within 2 minutes is a refusal.
-- At most 500 rows and 30 seconds per query.
+- At most 500 rows and 30 seconds per query, and at most 4 queries of agents at the same time.
 - Agents never receive passwords or connection secrets.
 - Claude Code and Codex are the supported agents.
 

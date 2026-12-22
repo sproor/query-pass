@@ -1,9 +1,12 @@
 //! What the windows can ask for. Each command converts its arguments and calls one use case.
 
+pub mod activity;
+pub mod approval;
 pub mod connections;
 pub mod editor;
 pub mod export;
 pub mod history;
+pub mod masking;
 pub mod query;
 
 use std::fmt;

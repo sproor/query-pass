@@ -124,11 +124,12 @@ async fn read_server(conn: &mut Conn) -> Result<(ServerInfo, u8, bool), ConnectE
 
 /// `PRIVILEGES` counts the active roles, so it holds the true rights to each column.
 async fn read_columns(conn: &mut Conn) -> Result<HashMap<TableKey, Vec<Column>>, ConnectError> {
-    let rows: Vec<(String, String, String, String, String, String)> = query(
+    type Row = (String, String, String, String, String, String, String);
+    let rows: Vec<Row> = query(
         conn,
         &format!(
             "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGES, EXTRA, \
-             GENERATION_EXPRESSION \
+             GENERATION_EXPRESSION, DATA_TYPE \
              FROM information_schema.COLUMNS WHERE TABLE_SCHEMA <> {EVERYBODY} \
              ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"
         ),
@@ -136,7 +137,7 @@ async fn read_columns(conn: &mut Conn) -> Result<HashMap<TableKey, Vec<Column>>,
     .await?;
 
     let mut columns: HashMap<TableKey, Vec<Column>> = HashMap::new();
-    for (database, table, name, privileges, extra, expression) in rows {
+    for (database, table, name, privileges, extra, expression, data_type) in rows {
         let rights = privileges
             .split(',')
             .filter_map(|privilege| match privilege {
@@ -149,6 +150,8 @@ async fn read_columns(conn: &mut Conn) -> Result<HashMap<TableKey, Vec<Column>>,
             name,
             invisible: extra.contains("INVISIBLE"),
             generated: Some(expression).filter(|text| !text.is_empty()),
+            is_text: ["char", "varchar", "json"].contains(&data_type.as_str())
+                || data_type.ends_with("text"),
             rights: rights.collect(),
         });
     }

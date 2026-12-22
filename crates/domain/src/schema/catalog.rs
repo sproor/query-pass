@@ -73,6 +73,9 @@ pub struct Column {
     /// The expression of a generated column, as the server writes it.
     #[serde(default)]
     pub generated: Option<String>,
+    /// Holds text, so it could hold personal data.
+    #[serde(default)]
+    pub is_text: bool,
     pub rights: BTreeSet<Right>,
 }
 

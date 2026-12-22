@@ -14,7 +14,7 @@ use query_pass_application::{
     activity_log::expire,
     agent::{AgentAnswer, AgentQueries, AgentRequest},
     connections::Connections,
-    masking_settings::MaskingState,
+    masking_settings::{MaskingState, coverage, save_rules},
 };
 use query_pass_domain::{
     activity::{AgentOutcome, Completion, EntryId, Question},
@@ -804,4 +804,49 @@ async fn entries_leave_after_thirty_days() {
     world.passes(1);
     expire(&&memory, &&world.time).await.unwrap();
     assert!(memory.get().activity.is_empty());
+}
+
+#[tokio::test]
+async fn the_user_sees_what_each_rule_does_to_the_real_columns() {
+    let memory = memory();
+    let mut rules = memory.get().rules.clone();
+    let names = |columns: &[query_pass_domain::masking::ColumnRef]| {
+        let names = columns
+            .iter()
+            .map(|c| format!("{}.{}.{}", c.database, c.table, c.column));
+        names.collect::<Vec<_>>()
+    };
+
+    let before = coverage(&&memory, &rules).await.unwrap();
+    let hidden: Vec<_> = before.hidden.iter().map(|h| h.column.clone()).collect();
+    let expected = [
+        "app_db.settings.name",
+        "app_db.users.email",
+        "other_db.settings.name",
+    ];
+    assert_eq!(names(&hidden), expected);
+    assert_eq!(before.hidden[1].kind, Kind::Email);
+    // Neither views nor the databases of MySQL itself.
+    let expected = [
+        "app_db.settings.value",
+        "app_db.users.id",
+        "other_db.settings.value",
+    ];
+    assert_eq!(names(&before.open_texts), expected);
+
+    rules
+        .exceptions
+        .push("app_db.settings.name".parse().unwrap());
+    save_rules(&&memory, &rules).await.unwrap();
+    let saved = memory.get().rules.clone();
+    let after = coverage(&&memory, &saved).await.unwrap();
+    assert_eq!(names(&after.excepted), ["app_db.settings.name"]);
+    assert_eq!(after.hidden.len(), 2);
+
+    // A connection that agents cannot use does not matter.
+    memory.get().connections.truncate(1);
+    assert_eq!(
+        coverage(&&memory, &rules).await.unwrap(),
+        Default::default()
+    );
 }

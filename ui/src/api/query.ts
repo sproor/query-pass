@@ -92,6 +92,8 @@ export interface HistoryEntry {
   id: number
   at: number
   connection: string
+  /** `null` for entries of the first versions. */
+  environment: Environment | null
   sql: string
   outcome: 'succeeded' | 'failed' | 'stopped' | 'unknown'
   error: string | null

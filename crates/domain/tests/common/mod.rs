@@ -39,6 +39,7 @@ pub fn table(name: &str, columns: &str) -> Table {
                 name: column.to_owned(),
                 invisible: false,
                 generated: None,
+                is_text: true,
                 rights: [Right::Select].into(),
             })
             .collect(),

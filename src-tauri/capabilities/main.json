@@ -21,6 +21,14 @@
     "allow-editor-structure",
     "allow-copy-cells",
     "allow-save-csv",
-    "allow-list-history"
+    "allow-list-history",
+    "allow-load-masking",
+    "allow-preview-masking",
+    "allow-save-masking",
+    "allow-masking-off-for",
+    "allow-turn-masking-off",
+    "allow-turn-masking-on",
+    "allow-list-activity",
+    "allow-activity-answer"
   ]
 }

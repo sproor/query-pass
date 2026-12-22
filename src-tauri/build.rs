@@ -19,6 +19,16 @@ const COMMANDS: &[&str] = &[
     "copy_cells",
     "save_csv",
     "list_history",
+    "load_masking",
+    "preview_masking",
+    "save_masking",
+    "masking_off_for",
+    "turn_masking_off",
+    "turn_masking_on",
+    "list_activity",
+    "activity_answer",
+    "waiting_approvals",
+    "answer_approval",
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
