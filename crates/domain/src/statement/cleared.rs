@@ -38,6 +38,8 @@ pub enum Approval {
     Expired,
     /// The question could not be shown.
     NotAsked,
+    /// So many questions wait already that this one was not shown.
+    TooMany,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -50,6 +52,8 @@ pub enum ClearanceError {
     NoAnswer,
     #[error("the user could not be asked, because the approval window did not open")]
     NotAsked,
+    #[error("too many queries wait for the user already")]
+    TooManyWaiting,
 }
 
 /// A read that may be sent to a server on behalf of an agent.
@@ -93,6 +97,7 @@ impl ClearedRead {
             Approval::Refused => Err(ClearanceError::RefusedByUser),
             Approval::Expired => Err(ClearanceError::NoAnswer),
             Approval::NotAsked => Err(ClearanceError::NotAsked),
+            Approval::TooMany => Err(ClearanceError::TooManyWaiting),
         }
     }
 

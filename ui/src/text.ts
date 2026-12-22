@@ -23,8 +23,11 @@ function escaped(character: string): string {
   return code > 0xffff ? `\\u{${hex}}` : `\\u${hex.padStart(4, '0')}`
 }
 
-/** Splits a text so that everything unusual in it can be marked. Nothing is left out. */
-export function pieces(text: string): Piece[] {
+/**
+ * Splits a text so that everything unusual in it can be marked. Nothing is left out. A name has
+ * no lines, so a line break in it is unusual as well.
+ */
+export function pieces(text: string, isName = false): Piece[] {
   const found: Piece[] = []
   const add = (part: string, kind: Piece['kind']) => {
     const last = found.at(-1)
@@ -33,7 +36,7 @@ export function pieces(text: string): Piece[] {
   }
   // Line breaks of other systems would be shown as an escape in every line.
   for (const character of text.replaceAll('\r\n', '\n')) {
-    if (PLAIN.test(character)) add(character, 'plain')
+    if (PLAIN.test(character) && !(isName && character < ' ')) add(character, 'plain')
     else if (HIDDEN.test(character)) add(escaped(character), 'hidden')
     else add(character, 'foreign')
   }

@@ -2,8 +2,12 @@
 
 use std::time::Duration;
 
-use query_pass_application::activity_log::expire;
+use query_pass_application::{
+    activity_log::expire,
+    agent::{AgentAnswer, AgentRequest},
+};
 use query_pass_infrastructure::clock::SystemClock;
+use query_pass_ipc::socket_path;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent, async_runtime::spawn};
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -12,6 +16,7 @@ use tokio::{
 
 use crate::{
     composition::Services,
+    socket::{self, Answers},
     tray,
     windows::{self, ApprovalScreen},
 };
@@ -41,6 +46,14 @@ pub(crate) fn started(app: &AppHandle, is_background: bool) -> tauri::Result<()>
         handle.exit(0);
     });
 
+    let handle = app.clone();
+    spawn(async move {
+        // The user can still work without agents.
+        if let Err(error) = serve_agents(handle).await {
+            tracing::error!(%error, "agents cannot reach the app");
+        }
+    });
+
     let store = services.store.clone();
     spawn(async move {
         loop {
@@ -50,6 +63,22 @@ pub(crate) fn started(app: &AppHandle, is_background: bool) -> tauri::Result<()>
         }
     });
     Ok(())
+}
+
+async fn serve_agents(app: AppHandle) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let listener = socket::listen(&socket_path()?)?;
+    socket::serve(listener, socket::own_user()?, app).await;
+    Ok(())
+}
+
+impl Answers for AppHandle {
+    async fn ask(
+        &self,
+        request: AgentRequest,
+        cancelled: impl Future<Output = ()> + Send,
+    ) -> AgentAnswer {
+        self.state::<Services>().ask(request, cancelled).await
+    }
 }
 
 /// The end of the session or Ctrl-C. Without this the tunnels would stay behind.

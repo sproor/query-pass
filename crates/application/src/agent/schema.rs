@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use super::{
     plan::{self, NoPlan, no_connection},
-    reply::Reply,
+    reply::{Answer, Reply},
 };
 
 /// More names than an agent can use. With a database in the question there are fewer.
@@ -24,8 +24,6 @@ const MAX_TABLES: usize = 2000;
 struct Tables {
     /// Tables by database. A view has `(view)` behind its name.
     databases: BTreeMap<String, Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    truncated: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -94,10 +92,7 @@ pub(super) fn list_tables(
     }
     let truncated = (count > MAX_TABLES)
         .then_some("There are more tables. Ask for one database to see all of its tables.");
-    answer(&Tables {
-        databases,
-        truncated,
-    })
+    answer(Tables { databases }, truncated)
 }
 
 /// Masking is shown as it is for `SELECT *`, so a view tells what is behind its names.
@@ -157,7 +152,7 @@ pub(super) fn describe_table(
             Treatment::Hide => Some("completely"),
         },
     });
-    answer(&Description {
+    let description = Description {
         database,
         table: &found.name,
         kind: if found.view.is_some() {
@@ -166,11 +161,12 @@ pub(super) fn describe_table(
             "table"
         },
         columns: columns.collect(),
-    })
+    };
+    answer(description, None)
 }
 
-fn answer(value: &impl Serialize) -> Reply {
-    match serde_json::to_string(value) {
+fn answer(data: impl Serialize, truncated: Option<&'static str>) -> Reply {
+    match Answer::json(data, truncated) {
         Ok(text) => Reply::answered(text, None),
         Err(_) => Reply::refused(AgentOutcome::Failed, "The answer could not be written."),
     }

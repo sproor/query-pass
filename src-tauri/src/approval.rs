@@ -9,13 +9,19 @@ use std::{
 };
 
 use query_pass_domain::{
-    activity::EntryId,
+    activity::{AgentId, EntryId},
     ports::{ApprovalDesk, ApprovalQuestion},
     statement::Approval,
 };
 use tokio::{sync::oneshot, time::timeout};
 
 pub const ANSWER_LIMIT: Duration = Duration::from_secs(120);
+/// One agent in a loop must neither fill the window nor keep the others out.
+pub const WAITING_PER_AGENT: usize = 3;
+pub const WAITING: usize = 10;
+/// Answered cards keep their places while others wait. Without a limit an agent that asks and
+/// cancels again and again would fill the window with them.
+const CARDS: usize = 30;
 /// A click that was meant for another window must not approve anything.
 pub const APPROVE_LOCK: Duration = Duration::from_secs(1);
 
@@ -74,6 +80,17 @@ struct Cards {
     has_window: bool,
     cards: Vec<Card>,
     answers: Vec<(EntryId, oneshot::Sender<Approval>)>,
+}
+
+impl Cards {
+    fn has_place_for(&self, agent: AgentId) -> bool {
+        let waiting = || {
+            let cards = self.cards.iter();
+            cards.filter(|card| card.state == CardState::Waiting)
+        };
+        let own = waiting().filter(|card| card.question.agent_id == agent);
+        own.count() < WAITING_PER_AGENT && waiting().count() < WAITING && self.cards.len() < CARDS
+    }
 }
 
 #[derive(Clone, Default)]
@@ -221,6 +238,10 @@ impl ApprovalDesk for Desk {
         let (answer, answered) = oneshot::channel();
         {
             let mut cards = self.lock();
+            if !cards.has_place_for(question.agent_id) {
+                tracing::warn!(entry = id.0, "too many questions of agents are waiting");
+                return Approval::TooMany;
+            }
             cards.cards.push(Card {
                 id,
                 question: question.clone(),

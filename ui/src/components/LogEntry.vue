@@ -59,7 +59,7 @@ function time(at: number) {
     <header>
       <EnvironmentBadge :environment="entry.environment" />
       <strong :class="entry.outcome">{{ OUTCOMES[entry.outcome] }}</strong>
-      <span class="agent"><SafeText :text="entry.agent" /></span>
+      <span class="agent">calls itself “<SafeText :text="entry.agent" is-name />”</span>
       <span v-if="entry.connection">{{ entry.connection }}</span>
       <span v-if="entry.rows !== null">{{ entry.rows }} {{ entry.rows === 1 ? 'row' : 'rows' }}</span>
       <span v-if="entry.tookMs !== null">{{ (entry.tookMs / 1000).toFixed(1) }} s</span>
@@ -120,7 +120,7 @@ header button {
 }
 
 .agent {
-  max-width: 30ch;
+  max-width: 45ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

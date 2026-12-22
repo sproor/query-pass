@@ -3103,10 +3103,13 @@ name = "query-pass"
 version = "0.1.0"
 dependencies = [
  "gtk",
+ "keyring",
+ "keyring-core",
  "notify-rust",
  "query-pass-application",
  "query-pass-domain",
  "query-pass-infrastructure",
+ "query-pass-ipc",
  "query-pass-testkit",
  "serde",
  "serde_json",
@@ -3166,12 +3169,24 @@ dependencies = [
 [[package]]
 name = "query-pass-ipc"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "query-pass-mcp"
 version = "0.1.0"
 dependencies = [
+ "query-pass-ipc",
  "rmcp",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",

@@ -54,9 +54,12 @@ function onScroll() {
 
 <template>
   <article :class="card.state">
-    <h1><SafeText :text="card.agent" /> wants to read from <EnvironmentBadge environment="prod" /></h1>
+    <h1>An AI agent wants to read from <EnvironmentBadge environment="prod" /></h1>
 
     <dl>
+      <!-- Agents choose their names, so a name proves nothing. -->
+      <dt>Calls itself</dt>
+      <dd>“<SafeText :text="card.agent" is-name />”</dd>
       <dt>Server</dt>
       <dd>
         <strong>{{ card.connection }}</strong>{{ ' ' }}

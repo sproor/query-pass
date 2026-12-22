@@ -21,7 +21,7 @@ use std::{
 };
 
 use query_pass_domain::{
-    activity::{AgentOutcome, Completion, EntryId, NewEntry, Question},
+    activity::{AgentId, AgentOutcome, Completion, EntryId, NewEntry, Question},
     masking::{Rules, decide, error_text},
     ports::{
         ActivityLog, ApprovalDesk, ApprovalQuestion, CatalogStore, Clock, ConnectError,
@@ -49,6 +49,7 @@ const MAX_AGENT_NAME: usize = 100;
 pub struct AgentRequest {
     /// What the agent calls itself.
     pub agent: String,
+    pub id: AgentId,
     pub environment: Environment,
     pub question: Question,
 }
@@ -140,7 +141,7 @@ where
         tracing::info!(entry = id.0, environment = ?entry.environment, "request of an agent");
 
         // Asked first: nothing may start for an agent that has already given up.
-        let reply = match race(cancelled, self.reply(&entry, id)).await {
+        let reply = match race(cancelled, self.reply(request.id, &entry, id)).await {
             First::Left(()) => {
                 Reply::refused(AgentOutcome::Cancelled, "The request was cancelled.")
             }
@@ -164,11 +165,11 @@ where
         }
     }
 
-    async fn reply(&self, entry: &NewEntry, id: EntryId) -> Reply {
+    async fn reply(&self, agent: AgentId, entry: &NewEntry, id: EntryId) -> Reply {
         let environment = entry.environment;
         match &entry.question {
             Question::Query { sql } => {
-                let reply = self.query(entry, id, sql).await;
+                let reply = self.query(agent, entry, id, sql).await;
                 reply.unwrap_or_else(|refusal| refusal)
             }
             Question::ListTables { database } => {
@@ -197,13 +198,19 @@ where
     }
 
     /// The error side holds a refusal, so `?` ends the request at any step.
-    async fn query(&self, entry: &NewEntry, id: EntryId, sql: &str) -> Result<Reply, Reply> {
+    async fn query(
+        &self,
+        agent: AgentId,
+        entry: &NewEntry,
+        id: EntryId,
+        sql: &str,
+    ) -> Result<Reply, Reply> {
         let statement = ReadStatement::parse(sql).map_err(|error| {
             Reply::refused(AgentOutcome::Refused, format!("Not allowed: {error}."))
         })?;
         let plan = self.plan(&statement, entry.environment).await?;
         let name = plan.profile.connection.settings().name.clone();
-        let cleared = self.clear(entry, id, &statement, &plan).await;
+        let cleared = self.clear(agent, entry, id, &statement, &plan).await;
         let (cleared, was_unmasked) = cleared.map_err(|reply| reply.on(&name))?;
 
         let read = self.run(&cleared).await.map_err(|reply| reply.on(&name))?;
@@ -294,6 +301,7 @@ where
     /// masking was off at that moment.
     async fn clear(
         &self,
+        agent: AgentId,
         entry: &NewEntry,
         id: EntryId,
         statement: &ReadStatement,
@@ -308,6 +316,7 @@ where
 
         let question = ApprovalQuestion {
             agent: entry.agent.clone(),
+            agent_id: agent,
             request: ApprovalRequest::new(&plan.profile, plan.read.clone()),
             is_unmasked,
             touches_masked: self.rules().await?.touches_masked(&plan.analysis),
@@ -387,17 +396,24 @@ fn not_cleared(error: ClearanceError) -> Reply {
     let outcome = match error {
         ClearanceError::RefusedByUser => AgentOutcome::RefusedByUser,
         ClearanceError::NoAnswer => AgentOutcome::Expired,
-        ClearanceError::ApprovalRequired | ClearanceError::NotAsked => AgentOutcome::Refused,
+        ClearanceError::ApprovalRequired
+        | ClearanceError::NotAsked
+        | ClearanceError::TooManyWaiting => AgentOutcome::Refused,
     };
     let text = match error {
         ClearanceError::ApprovalRequired => "This server needs the user's approval.",
         ClearanceError::RefusedByUser => {
-            "The user has refused this query. Do not repeat it. Ask the user how to go on."
+            "The user has refused this query. Do not repeat it, also not in other words. Ask the \
+             user how to go on."
         }
         ClearanceError::NoAnswer => {
             "The user did not answer within 2 minutes. Ask the user before you try again."
         }
         ClearanceError::NotAsked => "The user could not be asked, so nothing has run.",
+        ClearanceError::TooManyWaiting => {
+            "Too many queries wait for the user already, so this one was not shown and has not \
+             run. Wait for the answers to the others first."
+        }
     };
     Reply::refused(outcome, text)
 }

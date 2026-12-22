@@ -63,3 +63,13 @@ test('nothing is lost', () => {
 test('time is shown in minutes and seconds', () => {
   expect([120_000, 65_400, 9_001, 0, -5].map(minutes)).toEqual(['2:00', '1:06', '0:10', '0:00', '0:00'])
 })
+
+test('a name has no lines', () => {
+  expect(pieces('a\nb\tc', true)).toEqual([
+    { text: 'a', kind: 'plain' },
+    { text: '\\u000a', kind: 'hidden' },
+    { text: 'b', kind: 'plain' },
+    { text: '\\u0009', kind: 'hidden' },
+    { text: 'c', kind: 'plain' },
+  ])
+})

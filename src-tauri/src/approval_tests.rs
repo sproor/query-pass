@@ -78,6 +78,7 @@ fn question() -> ApprovalQuestion {
         catalog,
     };
     ApprovalQuestion {
+        agent_id: AgentId(1),
         agent: "sample agent".to_owned(),
         request: ApprovalRequest::new(&profile, read),
         is_unmasked: false,
@@ -85,16 +86,27 @@ fn question() -> ApprovalQuestion {
     }
 }
 
-/// Asks in the background, as an agent does.
+/// Asks in the background, each time as another agent.
 fn ask(desk: &Desk, id: i64) -> tokio::task::JoinHandle<Approval> {
+    ask_as(desk, id, u64::try_from(id).unwrap())
+}
+
+fn ask_as(desk: &Desk, id: i64, agent: u64) -> tokio::task::JoinHandle<Approval> {
     let desk = desk.clone();
-    tokio::spawn(async move { desk.ask(EntryId(id), &question()).await })
+    let question = ApprovalQuestion {
+        agent_id: AgentId(agent),
+        ..question()
+    };
+    tokio::spawn(async move { desk.ask(EntryId(id), &question).await })
 }
 
 async fn wait_for_cards(desk: &Desk, count: usize) {
-    while desk.cards().len() != count {
-        sleep(Duration::from_millis(5)).await;
-    }
+    let waiting = async {
+        while desk.cards().len() != count {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), waiting).await.unwrap();
 }
 
 fn states(desk: &Desk) -> Vec<(i64, CardState)> {
@@ -274,4 +286,68 @@ async fn a_window_that_fails_leaves_nobody_waiting() {
         assert_eq!(task.await.unwrap(), Approval::NotAsked);
     }
     assert!(!desk.is_waiting());
+}
+
+#[tokio::test]
+async fn one_agent_cannot_fill_the_window() {
+    let (desk, shown) = desk();
+    let mut asked: Vec<_> = (1..=3).map(|id| ask_as(&desk, id, 1)).collect();
+    wait_for_cards(&desk, 3).await;
+
+    let refused = ask_as(&desk, 4, 1).await.unwrap();
+
+    assert_eq!(refused, Approval::TooMany);
+    assert_eq!(desk.cards().len(), 3);
+    assert_eq!(shown.notified.load(Ordering::SeqCst), 3);
+    // Another agent still has a place, and an answer makes one for the first.
+    asked.push(ask_as(&desk, 5, 2));
+    wait_for_cards(&desk, 4).await;
+    assert!(desk.answer(EntryId(1), false));
+    asked.push(ask_as(&desk, 6, 1));
+    wait_for_cards(&desk, 5).await;
+    desk.refuse_all();
+    for task in asked {
+        assert_eq!(task.await.unwrap(), Approval::Refused);
+    }
+}
+
+#[tokio::test]
+async fn all_agents_together_have_ten_places() {
+    let (desk, _) = desk();
+    let limit = i64::try_from(WAITING).unwrap();
+    let asked: Vec<_> = (1..=limit).map(|id| ask(&desk, id)).collect();
+    wait_for_cards(&desk, WAITING).await;
+
+    assert_eq!(ask(&desk, 50).await.unwrap(), Approval::TooMany);
+
+    desk.refuse_all();
+    for task in asked {
+        assert_eq!(task.await.unwrap(), Approval::Refused);
+    }
+}
+
+#[tokio::test]
+async fn asking_and_giving_up_in_a_loop_does_not_fill_the_window() {
+    let (desk, _) = desk();
+    let other = ask(&desk, 1000);
+    wait_for_cards(&desk, 1).await;
+
+    let mut refusals = 0;
+    for id in 1..=60 {
+        let before = desk.cards().len();
+        let asked = ask_as(&desk, id, 1);
+        while desk.cards().len() == before && !asked.is_finished() {
+            sleep(Duration::from_millis(1)).await;
+        }
+        asked.abort();
+        refusals += usize::from(asked.await.is_ok_and(|end| end == Approval::TooMany));
+    }
+
+    assert_eq!(desk.cards().len(), CARDS);
+    assert!(refusals > 0);
+    assert!(
+        desk.answer(EntryId(1000), false),
+        "the other one still works"
+    );
+    assert_eq!(other.await.unwrap(), Approval::Refused);
 }

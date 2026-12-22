@@ -15,7 +15,7 @@ query-pass is a local Linux desktop app that runs SQL against several MySQL logi
 
 ## Project Structure
 
-Done so far: the safety rules in `crates/domain`, the connections, the user's own queries with confirmation, history and export, and the queries of agents inside the app with approval, masking and a log. The MCP server comes next.
+Done so far: the safety rules in `crates/domain`, the connections, the user's own queries with confirmation, history and export, the queries of agents with approval, masking and a log, and the MCP server. The package and the documentation come next.
 
 ```
 query-pass/
@@ -48,7 +48,8 @@ After cloning, restore the skills with `npx skills install`.
 | Command | What it does |
 |---------|--------------|
 | `npm --prefix ui run tauri dev` | Starts the app |
-| `cargo run -p query-pass --example agent_request -- prod "SELECT 1"` | Starts the app and passes it a request, as an agent will do |
+| `scripts/try-app.sh` | Opens the app with a disposable MySQL and invented data, sends it requests like an agent, and shows how to connect Claude Code and Codex to it |
+| `cargo run -p query-pass --example agent_request -- prod "SELECT 1"` | Sends a request to the running app, as `query-pass-mcp` does |
 | `cargo run -p query-pass-testkit --example serve` | Starts two MySQL servers with sample data until Ctrl-C |
 | `cargo run -p query-pass-domain --example inspect -- "SELECT ..."` | Shows what the rules make of an agent's statement |
 | `cargo test --workspace` | Runs all Rust tests; they start their own MySQL |

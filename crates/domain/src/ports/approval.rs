@@ -1,5 +1,5 @@
 use crate::{
-    activity::EntryId,
+    activity::{AgentId, EntryId},
     statement::{Approval, ApprovalRequest},
 };
 
@@ -17,6 +17,7 @@ pub trait ApprovalDesk {
 pub struct ApprovalQuestion {
     /// What the agent calls itself.
     pub agent: String,
+    pub agent_id: AgentId,
     pub request: ApprovalRequest,
     /// Masking is switched off, so the agent would see real values.
     pub is_unmasked: bool,

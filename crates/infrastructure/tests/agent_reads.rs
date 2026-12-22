@@ -66,6 +66,7 @@ async fn a_production_read_needs_an_approval() {
         (Approval::Refused, ClearanceError::RefusedByUser),
         (Approval::Expired, ClearanceError::NoAnswer),
         (Approval::NotAsked, ClearanceError::NotAsked),
+        (Approval::TooMany, ClearanceError::TooManyWaiting),
     ] {
         let request = ApprovalRequest::new(&profile, checked(&profile, sql));
         let refused = ClearedRead::after_approval(request, approval).map(|_| ());

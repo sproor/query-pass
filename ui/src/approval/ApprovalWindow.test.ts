@@ -66,7 +66,8 @@ test('tells in plain words who asks for what', async () => {
   const text = view.text()
 
   for (const part of [
-    'agent 1 wants to read from Prod',
+    'An AI agent wants to read from Prod',
+    'Calls itself“agent 1”',
     'Main',
     'app_user@db.example.com:3306 through gate.example.com',
     'app_db.users, app_db.orders',
