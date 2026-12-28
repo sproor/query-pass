@@ -7,7 +7,8 @@ Rust crates are what the two programs link, by `cargo tree` and `cargo metadata`
 tools, macros and tests. JavaScript packages come from the source maps of a separate build of the frontend, so a
 package counts only when its code is really in there.
 
-A dependency without a text is named on stderr and at the top of the file.
+Some packages come without the text of their licence. Then it is in `scripts/licences`, copied from
+the repository of the package. If it is not there either, the script fails.
 """
 
 import json
@@ -20,9 +21,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
+COPIED = ROOT / "scripts/licences"
 PROGRAMS = ("query-pass", "query-pass-mcp")
 TARGET = "x86_64-unknown-linux-gnu"
 NAMES = re.compile(r"(licen[cs]es?|copying|copyright|notice|unlicense)([-_. ].*)?", re.IGNORECASE)
+# Sources of other libraries that are used from the system, and packages with an entry of their own.
+NOT_LINKED = {"vendor", "node_modules"}
 LINE = "=" * 80
 
 
@@ -113,7 +117,12 @@ def rust_library() -> Package:
 def texts(package: Package) -> list[str]:
     if not package.folder.is_dir():
         return []
-    files = [file for file in package.folder.iterdir() if NAMES.fullmatch(file.name)]
+    # Code of others inside a package has its own licence next to it.
+    files = [
+        file
+        for file in package.folder.rglob("*")
+        if NAMES.fullmatch(file.name) and not NOT_LINKED & {*file.relative_to(package.folder).parts}
+    ]
     if package.file:
         files.append(package.folder / package.file)
     # A folder with this name holds one file for each licence.
@@ -123,7 +132,11 @@ def texts(package: Package) -> list[str]:
         for file in sorted(set(files))
         if file.is_file() and file.suffix not in {".rs", ".js", ".ts", ".html"}
     )
-    return [text.replace("\r\n", "\n") for text in found if text]
+    own = [text.replace("\r\n", "\n") for text in found if text]
+    copied = COPIED / f"{package.name}.txt"
+    if not own and copied.is_file():
+        own = [copied.read_text(encoding="utf-8").strip()]
+    return own
 
 
 def main() -> None:
@@ -132,28 +145,21 @@ def main() -> None:
     packages = sorted({*crates(), *npm_packages(), rust_library()})
     found = {package: texts(package) for package in packages}
 
+    missing = [f"{p.title()} ({p.licence}, {p.repository})" for p, own in found.items() if not own]
+    if missing:
+        sys.exit(f"third-party-licenses: no text for {', '.join(missing)}: put it into {COPIED}")
     users = defaultdict(list)
-    missing = []
     for package, own in found.items():
         for text in own:
             users[text].append(package)
-        if not own:
-            missing.append(package)
 
-    parts = ["Software of others in query-pass, with its licences.\n"]
-    if missing:
-        parts.append("These packages come without the text of their licence:\n")
-        parts += [f"- {p.title()}: {p.licence}, {p.repository or 'no repository named'}" for p in missing]
-        parts.append("")
-    parts.append("All packages:\n")
-    parts += [f"- {p.title()}: {p.licence}" for p in packages]
+    parts = ["Software of others in query-pass, with its licences.\n", "All packages:\n"]
+    parts += [f"- {p.title()}: {p.licence}, {p.repository or 'no repository named'}" for p in packages]
     for text, those in users.items():
         parts += ["", LINE, ", ".join(p.title() for p in those), LINE, "", text]
     Path(sys.argv[1]).write_text("\n".join(parts) + "\n", encoding="utf-8")
 
     print(f"{len(packages)} packages, {len(users)} different texts", file=sys.stderr)
-    for package in missing:
-        print(f"no licence text: {package.title()} ({package.licence})", file=sys.stderr)
 
 
 if __name__ == "__main__":

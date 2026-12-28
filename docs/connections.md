@@ -11,7 +11,7 @@ A connection is one login on one server. Add as many as you need. The app rememb
 | Name | Any name. You see it with every result |
 | Host and Port | The server, as seen from the end of the tunnel if you use one |
 | Login and Password | The MySQL user. The password goes to the keyring of your desktop |
-| Environment | **Prod**, or **Local** for a server on this computer without a tunnel |
+| Environment | **Prod**, or **Local** for a server on this computer without a tunnel. A server in a container counts as another computer, so choose **Prod** |
 | Connect through an SSH tunnel | A host, or a name from `~/.ssh/config` |
 | Encryption | **Required** for a server on the network, **Off** through a tunnel or on this computer. See below |
 | Available to AI agents | Off by default. Agents do not see other connections |
@@ -66,17 +66,17 @@ The app writes to its standard error. Set `LOG_LEVEL` to `error`, `warn`, `info`
 LOG_LEVEL=debug query-pass
 ```
 
-If an agent has started the app, look in the journal:
+If an agent has started the app, or you have opened it from the menu, look in the journal:
 
 ```bash
-journalctl --user -t query-pass
+journalctl --user -t query-pass -t query-pass.desktop
 ```
 
 Passwords and rows are never written there.
 
 ## Build from source
 
-You need Rust through [rustup](https://rustup.rs), Node.js 24, an installed MySQL 8 server for the tests, and some packages. This installs them with `sudo`:
+You need Rust through [rustup](https://rustup.rs), Node.js 24, and an installed MySQL 8 server for the tests and for `scripts/try-app.sh`, for example `sudo apt install mysql-server`. This script installs only the other packages, with `sudo`:
 
 ```bash
 scripts/install-build-packages.sh

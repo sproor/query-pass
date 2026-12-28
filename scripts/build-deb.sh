@@ -25,12 +25,21 @@ npm --prefix ui run tauri -- build --bundles deb -- --locked
 [[ -f $deb ]] || fail "$deb was not built"
 unpacked=$(mktemp -d)
 trap 'rm -rf "$unpacked"' EXIT
-dpkg-deb --extract "$deb" "$unpacked"
 
-# The bundler of Tauri always adds the library for sound and video. The app does not load it.
+# The bundler of Tauri always adds a library for sound and video behind `asset://`. The app has no
+# such addresses and never loads it, so the package goes without it.
+dpkg-deb --raw-extract "$deb" "$unpacked/with"
+rm -r "$unpacked/with/usr/lib/query-pass/gstreamer-1.0"
+rmdir "$unpacked/with/usr/lib/query-pass" "$unpacked/with/usr/lib"
+sed -i '\#usr/lib/query-pass/gstreamer-1.0/#d' "$unpacked/with/DEBIAN/md5sums"
+dpkg-deb --root-owner-group -Zxz --build "$unpacked/with" "$deb" >&2
+rm -r "$unpacked/with"
+
+dpkg-deb --extract "$deb" "$unpacked"
+(cd "$unpacked" && dpkg-deb --ctrl-tarfile "$OLDPWD/$deb" | tar --extract --to-stdout ./md5sums |
+    md5sum --check --quiet) || fail "a sum in the package is wrong"
 expected="usr/bin/query-pass
 usr/bin/query-pass-mcp
-usr/lib/query-pass/gstreamer-1.0/libgsttauriasset.so
 usr/share/applications/query-pass.desktop
 usr/share/doc/query-pass/THIRD-PARTY-LICENSES
 usr/share/doc/query-pass/copyright
@@ -43,8 +52,8 @@ found=$(cd "$unpacked" && find . -type f -printf '%P\n' | LC_ALL=C sort)
 $(diff <(echo "$expected") <(echo "$found"))"
 
 licences=$unpacked/usr/share/doc/query-pass/THIRD-PARTY-LICENSES
-# One of each kind: a crate, a package of the frontend, the library of Rust itself.
-for name in mysql_async vue/reactivity "Rust standard library"; do
+# One of each kind: a crate, a copied text, a package of the frontend, the library of Rust itself.
+for name in mysql_async dlopen2 vue/reactivity "Rust standard library"; do
     grep --quiet "^- .*$name" "$licences" || fail "the licences do not name $name"
 done
 if grep --quiet --fixed-strings "$HOME" "$licences"; then

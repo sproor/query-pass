@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: A way around the rules of the app
+    url: https://github.com/sproor/query-pass/security/advisories/new
+    about: Report it privately, not in an issue.

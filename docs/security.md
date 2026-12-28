@@ -18,6 +18,7 @@ Give agents a MySQL login that can only read. Then the server refuses changes as
 
 ## What it does not protect from
 
+- **The company behind the model.** What an agent reads usually goes there: rows with every value that is not masked, and the names of your tables and columns, which need no approval.
 - **An agent with a shell.** A program that runs commands as you can start `mysql`, read the keyring or click in your windows. query-pass limits only what goes through query-pass.
 - **Guesses.** An agent can compare a masked column with values that it writes itself, such as `WHERE email = 'ivy@example.com'` or `WHERE name LIKE 'I%'`, and learn from the rows whether that is true. One query can hold many such guesses, and enough of them tell a whole value. On `Prod` you see such a query before it runs, on `Local` and in an hour without questions only in the log. What the app refuses is everything that needs no guess: a join with a list of values, a part of a masked value in a condition, a group or an order.
 - **What a mask leaves.** A first letter, the end of an address or the last two digits of a phone stay visible.
@@ -58,7 +59,7 @@ Only you can do it, in the app, for 30 minutes. Then:
 
 Only you can read the file. It is not encrypted. Passwords in statements such as `CREATE USER` are saved as `***`; other values in your queries are saved as you wrote them. Removing the package leaves it in place.
 
-The app connects to your servers and to nothing else. It sends no statistics and does not look for updates.
+The app itself connects to your servers and to nothing else. It sends no statistics and does not look for updates. What an agent does with its answers is up to the agent.
 
 ## Report a problem
 

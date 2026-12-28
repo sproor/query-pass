@@ -1,11 +1,13 @@
 # Implementation Plan: query-pass, first version
 
+> Finished on 2026-12-22. This is a record of how the first version was built, not an instruction. What it says about approvals, commits, the private repository and `checks-by-user.md` held only during that work. The present rules are in `.ai-factory/DESCRIPTION.md`.
+
 Branch: main (plans do not create branches in this project)
 Created: 2026-12-22
 
 ## Original Request
 
-Первая версия query-pass целиком: от пустого репозитория до рабочего приложения (подключения с проверкой прав, автовыбор профиля, ручные запросы с подтверждением записи, MCP для агентов с одобрением запросов к проду, маскировка, журнал)
+The first version of query-pass as a whole: from an empty repository to a working app (connections with a check of their rights, automatic choice of a profile, queries of the user with a confirmation of changes, MCP for agents with an approval of queries on production, masking, a log)
 
 ## Settings
 

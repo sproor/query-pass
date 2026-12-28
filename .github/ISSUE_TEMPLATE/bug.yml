@@ -1,0 +1,54 @@
+name: Problem or question
+description: An error, a wrong result, a refusal that makes no sense, or something the guides do not answer
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Everything here is public.** Replace real hosts, logins, database names, table names and values with invented ones, such as `db.example.com` and `app_db`. Look at screenshots and messages of the app as well.
+
+        For a way around the rules of the app use [Report a vulnerability](https://github.com/sproor/query-pass/security/advisories/new).
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: With the steps, and the statement if there is one.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of query-pass
+      description: The output of `query-pass --version`
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution, desktop, and Wayland or X11
+      placeholder: Ubuntu 24.04, GNOME, Wayland
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: MySQL server
+      description: Its version, and whether you use an SSH tunnel
+  - type: input
+    id: agent
+    attributes:
+      label: Agent
+      description: If an agent is part of the problem, its name and version
+  - type: textarea
+    id: messages
+    attributes:
+      label: Messages of the app
+      description: "`journalctl --user -t query-pass -t query-pass.desktop`, or the terminal if you started the app there"
+      render: text
+  - type: checkboxes
+    id: invented
+    attributes:
+      label: Private data
+      options:
+        - label: There are no real hosts, logins, names or values in this report
+          required: true

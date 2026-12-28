@@ -10,6 +10,7 @@ Checked with Claude Code 2.1.334 and Codex 0.179.0.
 
 1. Open query-pass and add a connection.
 2. Tick "Available to AI agents, for reading only" in its settings. Agents do not see other connections.
+3. Open **Masking** and read the list **Text that no rule hides**. Agents get these columns as they are. Hide what is personal.
 
 The package puts both programs into `/usr/bin`. If you built them yourself, use your own path below and keep them in one directory: `query-pass-mcp` looks for the app only next to itself.
 

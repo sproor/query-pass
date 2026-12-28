@@ -34,7 +34,7 @@ query-pass/
 │   ├── config.yaml       # AI Factory settings
 │   ├── DESCRIPTION.md    # Product specification and tech stack
 │   ├── ARCHITECTURE.md   # Architecture rules and target folder structure
-│   ├── plans/            # Implementation plans
+│   ├── plans/            # Finished plans, kept as a record
 │   └── rules/base.md     # Coding conventions
 ├── .claude/skills/       # Third-party skills, installed locally and not committed
 ├── skills-lock.json      # Source and exact version of each skill
