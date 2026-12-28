@@ -5,8 +5,7 @@ use query_pass_domain::{
 };
 use query_pass_infrastructure::clock::SystemClock;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State, async_runtime::spawn};
-use tokio::time::sleep;
+use tauri::{AppHandle, State};
 
 use super::CommandError;
 use crate::{composition::Services, tray};
@@ -95,15 +94,8 @@ pub fn masking_off_for(services: State<'_, Services>) -> Option<u64> {
 #[tauri::command]
 pub fn turn_masking_off(app: AppHandle, services: State<'_, Services>) {
     services.masking.turn_off(SystemClock.now());
-    tray::refresh(&app);
-    spawn(async move {
-        let services = app.state::<Services>();
-        // It can be turned off again meanwhile, and then it stays off for longer.
-        while let Some(left) = services.masking.off_for(SystemClock.now()) {
-            sleep(left).await;
-        }
-        tracing::info!("masking is on again");
-        tray::refresh(&app);
+    tray::refresh_until(&app, "masking is on again", |services| {
+        services.masking.off_for(SystemClock.now())
     });
 }
 

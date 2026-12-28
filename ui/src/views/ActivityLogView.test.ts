@@ -60,13 +60,16 @@ test('marks answers with real values and unfinished entries', async () => {
     entry(2, { isUnmasked: true }),
     entry(1, { outcome: 'unfinished', connection: null, tookMs: null, rows: null }),
   ]
+  found.push({ ...found[1]!, id: 0, environment: 'local' })
   await show()
-  const [real, unfinished] = view.findAll('li')
+  const [real, unfinished, local] = view.findAll('li')
 
   expect(real!.classes()).toContain('unmasked')
   expect(real!.text()).toContain('Real values')
   expect(unfinished!.text()).toContain('Unfinished')
   expect(unfinished!.text()).not.toContain('Real values')
+  expect(unfinished!.text()).toContain('If you approved it or allowed an hour')
+  expect(local!.text()).not.toContain('approved')
 })
 
 test('shows what only the user may know', async () => {

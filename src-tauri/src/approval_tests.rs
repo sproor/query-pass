@@ -54,6 +54,10 @@ fn desk() -> (Desk, Shown) {
 }
 
 fn question() -> ApprovalQuestion {
+    on("db.example.com")
+}
+
+fn on(host: &str) -> ApprovalQuestion {
     let catalog = Catalog {
         table_names: TableNames::CaseSensitive,
         read_only: false,
@@ -64,7 +68,7 @@ fn question() -> ApprovalQuestion {
         id: ProfileId("main".to_owned()),
         name: "Main".to_owned(),
         environment: Environment::Prod,
-        host: "db.example.com".to_owned(),
+        host: host.to_owned(),
         port: 3306,
         user: "app_user".to_owned(),
         tunnel: None,
@@ -161,6 +165,149 @@ async fn an_approval_in_the_first_second_does_not_count() {
     // Refusing is always possible.
     assert!(desk.answer(EntryId(1), false));
     assert_eq!(asked.await.unwrap(), Approval::Refused);
+}
+
+fn ask_with(desk: &Desk, id: i64, question: ApprovalQuestion) -> tokio::task::JoinHandle<Approval> {
+    let desk = desk.clone();
+    tokio::spawn(async move { desk.ask(EntryId(id), &question).await })
+}
+
+#[tokio::test]
+async fn an_allowed_agent_is_not_asked_about_again() {
+    let (desk, shown) = desk();
+    let first = ask_as(&desk, 1, 1);
+    let second = ask_as(&desk, 2, 1);
+    let other_agent = ask_as(&desk, 3, 2);
+    let elsewhere = ask_with(&desk, 4, on("other.example.com"));
+    wait_for_cards(&desk, 4).await;
+    // Too early for an approval, so there is no permit either.
+    assert!(!desk.allow(EntryId(1)));
+    assert!(desk.permits().is_empty());
+    sleep(APPROVE_LOCK).await;
+
+    assert!(desk.allow(EntryId(1)));
+
+    assert_eq!(first.await.unwrap(), Approval::Approved);
+    assert_eq!(second.await.unwrap(), Approval::AllowedBefore);
+    // Neither another agent nor another connection gets anything from it, also not what waits.
+    let mut left = states(&desk);
+    left.sort_by_key(|(id, _)| *id);
+    use CardState::{Allowed, Covered, Waiting};
+    assert_eq!(
+        left,
+        [(1, Allowed), (2, Covered), (3, Waiting), (4, Waiting)]
+    );
+
+    // More than an agent may have waiting, and the user sees none of them.
+    for id in 5..=12 {
+        let approval = ask_as(&desk, id, 1).await.unwrap();
+        assert_eq!(approval, Approval::AllowedBefore);
+    }
+    // The user has decided that this counts while masking is off as well.
+    let unmasked = ApprovalQuestion {
+        is_unmasked: true,
+        ..question()
+    };
+    let approval = ask_with(&desk, 13, unmasked).await.unwrap();
+    assert_eq!(approval, Approval::AllowedBefore);
+    assert_eq!(desk.cards().len(), 4);
+    assert_eq!(shown.notified.load(Ordering::SeqCst), 4);
+
+    desk.withdraw_permits();
+    let again = ask_as(&desk, 14, 1);
+    wait_for_cards(&desk, 5).await;
+    desk.refuse_all();
+    for task in [other_agent, elsewhere, again] {
+        assert_eq!(task.await.unwrap(), Approval::Refused);
+    }
+}
+
+#[tokio::test]
+async fn a_permit_leaves_with_its_agent_and_with_its_connection() {
+    let (desk, _) = desk();
+    let asked = ask_as(&desk, 1, 1);
+    let refused = ask_as(&desk, 2, 2);
+    wait_for_cards(&desk, 2).await;
+    sleep(APPROVE_LOCK).await;
+    assert!(desk.answer(EntryId(2), false));
+    refused.await.unwrap();
+    assert!(!desk.allow(EntryId(2)), "it is answered already");
+    assert!(!desk.allow(EntryId(99)));
+    assert!(desk.allow(EntryId(1)));
+    asked.await.unwrap();
+
+    let permits = desk.permits();
+    assert_eq!(permits.len(), 1);
+    let (permit, left) = &permits[0];
+    assert_eq!(
+        (permit.agent.as_str(), permit.connection()),
+        ("sample agent", "Main")
+    );
+    assert!(*left > Duration::from_secs(59 * 60), "{left:?}");
+
+    assert!(!desk.forget_agent(AgentId(2)));
+    assert!(desk.forget_agent(AgentId(1)));
+    assert!(desk.permits().is_empty());
+
+    let asked = ask_as(&desk, 3, 1);
+    wait_for_cards(&desk, 1).await;
+    sleep(APPROVE_LOCK).await;
+    assert!(desk.allow(EntryId(3)));
+    asked.await.unwrap();
+    assert!(!desk.forget_connection(&ProfileId("other".to_owned())));
+    let main = ProfileId("main".to_owned());
+    assert!(desk.forget_connection(&main));
+    assert!(desk.permits().is_empty());
+
+    // The question was there before the change. What the user says to it does not last.
+    let asked = ask_as(&desk, 4, 1);
+    wait_for_cards(&desk, 1).await;
+    assert!(!desk.forget_connection(&main));
+    sleep(APPROVE_LOCK).await;
+    assert!(desk.allow(EntryId(4)));
+    assert_eq!(asked.await.unwrap(), Approval::Approved);
+    assert!(desk.permits().is_empty());
+}
+
+/// The agent is there while its question waits, and it can be gone right after the answer. A
+/// permit that comes later than that would stay for nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_permit_is_there_before_the_agent_gets_its_answer() {
+    /// The user's desktop takes its time to close a notification.
+    struct Slow;
+
+    impl Screen for Slow {
+        fn open(&self) -> bool {
+            true
+        }
+        fn notify(&self, _id: EntryId) {}
+        fn settled(&self, _id: EntryId) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        fn close(&self) {}
+    }
+
+    let desk = Desk::default();
+    desk.use_screen(Slow);
+    let agent = {
+        let desk = desk.clone();
+        tokio::spawn(async move {
+            assert_eq!(desk.ask(EntryId(1), &question()).await, Approval::Approved);
+            desk.forget_agent(AgentId(1))
+        })
+    };
+    wait_for_cards(&desk, 1).await;
+    sleep(APPROVE_LOCK).await;
+
+    let clicked = desk.clone();
+    assert!(
+        tokio::task::spawn_blocking(move || clicked.allow(EntryId(1)))
+            .await
+            .unwrap()
+    );
+
+    assert!(agent.await.unwrap(), "there was a permit to take back");
+    assert!(desk.permits().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

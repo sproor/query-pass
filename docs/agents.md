@@ -46,7 +46,7 @@ env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_A
 | `list_tables` | Names of tables and views | No |
 | `describe_table` | Columns with their types and keys, and which of them are masked | No |
 | `query` on `local` | One `SELECT` or `EXPLAIN` on this computer | No |
-| `query` on `prod` | One `SELECT` or `EXPLAIN` on a production server | Yes, every time |
+| `query` on `prod` | One `SELECT` or `EXPLAIN` on a production server | Yes, unless you have [allowed an hour without questions](#an-hour-without-questions) |
 
 An agent can never change data, approve a query or switch masking off.
 
@@ -62,10 +62,26 @@ A small window shows the statement, the server and the tables, and says whether 
 - The name of the agent is only what it calls itself. Look at the statement, not at the name.
 - `\u202e` and similar signs on red stand for characters that you would not see. Letters on yellow are not plain Latin ones.
 
+### An hour without questions
+
+**Approve and don't ask for 1 hour** approves the query and everything else that the same agent asks on the same connection, also what waits in the window already.
+
+It ends after an hour, or earlier:
+
+- when you press **Ask me again** in the app, or **Ask me about every query again** in the tray menu
+- when the agent ends its session or you quit query-pass
+- when you save or delete the connection
+
+It also ends when another server answers at the same address, and it never covers a query that you have refused in the last 10 minutes.
+
+Only the question is gone. The agent still cannot change anything, the limits below stay, and every query is in the tab "Agents". Its answer has a note that you did not approve it yourself. A new session of the agent, another agent and another connection ask as before.
+
+Masking is then all that keeps personal data from the agent. Look through **Text that no rule hides** in **Masking** first, and read [what masks do not stop](security.md#what-it-does-not-protect-from). If you switch masking off during the hour, the agent gets real values without a question.
+
 ## Limits
 
 - 32 KB of SQL, 500 rows, 4096 columns, 1 MiB and 30 seconds for each query
-- 2 queries of one agent at the same time, 4 of all agents together. One of the 4 places is kept for `Prod`
+- 2 queries of one agent at the same time, 4 of all agents together. One of the 4 places is kept for queries that you approve one by one
 - 3 questions from one agent waiting for you, 10 from all agents together
 
 What happens above a limit:

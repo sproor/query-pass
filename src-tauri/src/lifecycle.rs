@@ -6,6 +6,7 @@ use query_pass_application::{
     activity_log::expire,
     agent::{AgentAnswer, AgentRequest},
 };
+use query_pass_domain::activity::AgentId;
 use query_pass_infrastructure::clock::SystemClock;
 use query_pass_ipc::{quit_mark, socket_path};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent, async_runtime::spawn};
@@ -103,6 +104,12 @@ impl Answers for AppHandle {
         cancelled: impl Future<Output = ()> + Send,
     ) -> AgentAnswer {
         self.state::<Services>().ask(request, cancelled).await
+    }
+
+    fn gone(&self, agent: AgentId) {
+        if self.state::<Services>().desk.forget_agent(agent) {
+            tray::refresh(self);
+        }
     }
 }
 

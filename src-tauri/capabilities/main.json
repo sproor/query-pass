@@ -29,6 +29,8 @@
     "allow-turn-masking-off",
     "allow-turn-masking-on",
     "allow-list-activity",
-    "allow-activity-answer"
+    "allow-activity-answer",
+    "allow-unasked-agents",
+    "allow-ask-again"
   ]
 }

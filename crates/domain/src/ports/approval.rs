@@ -6,6 +6,7 @@ use crate::{
 /// Asks the user whether an agent's statement may run on a production server.
 pub trait ApprovalDesk {
     /// Waits for the answer, for 2 minutes at most. Dropping the future takes the question back.
+    /// An agent with a permit gets its answer at once, and the user sees nothing.
     fn ask(
         &self,
         entry: EntryId,

@@ -44,12 +44,13 @@ It solves two problems:
 - Agents can list tables and columns, with types and keys, in both environments without approval. The answer comes from the remembered structure, not from the server.
 - The agent names the environment in every call.
 - `Local` queries run at once. Every `Prod` query waits for the user in a small approval window that shows the SQL, the server, the tables and the masking state. Characters that cannot be seen are written out, and a long statement has to be scrolled to its end. No answer within 2 minutes is a refusal.
+- In the approval window the user can also stop the questions for 1 hour. This counts for one session of one agent on one connection and the server behind it, with masking on or off, and also for what waits already. Saving or deleting the connection ends it. Rules, masks, limits and the memory of refusals stay as they are, and the log says that the user did not approve the query itself. The main window and the tray show it and can end it. It is kept in memory only.
 - After a refusal by the user the same text is refused for 10 minutes without asking again, whichever agent sends it.
 - At most 3 questions of one agent and 10 of all agents wait for the user. More are refused at once.
 - The name of an agent is its own claim and is shown as such.
 - If the app is closed, the MCP server starts it in the background. It looks for the app only in its own directory.
 - Everything from a database stands apart from the words of the app in an answer, with a note that it is data and not instructions.
-- At most 32 KB of SQL, 500 rows, 4096 columns and 30 seconds per query. At most 2 queries of one agent and 4 of all run at the same time, and one place of the 4 is kept for approved queries.
+- At most 32 KB of SQL, 500 rows, 4096 columns and 30 seconds per query. At most 2 queries of one agent and 4 of all run at the same time, and one place of the 4 is kept for queries that the user approves one by one.
 - Before a query runs, its tables are compared with the server. If they have changed, the app reads the structure again. A slow server gets the time it needs in the background, and the agent asks once more.
 - After "Quit" agents cannot start the app until the user opens it again.
 - Agents never receive passwords or connection secrets.

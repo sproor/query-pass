@@ -11,7 +11,8 @@ use std::{
 use query_pass_domain::{
     activity::{AgentId, EntryId},
     ports::{ApprovalDesk, ApprovalQuestion},
-    statement::Approval,
+    profile::ProfileId,
+    statement::{Approval, Moment, Permit, Permits},
 };
 use tokio::{sync::oneshot, time::timeout};
 
@@ -44,6 +45,10 @@ pub trait Screen: Send + Sync {
 pub enum CardState {
     Waiting,
     Approved,
+    /// Approved, and the agent may read on for an hour.
+    Allowed,
+    /// It waited when its agent was allowed to read on.
+    Covered,
     Refused,
     Expired,
     /// The agent has given up.
@@ -59,6 +64,9 @@ pub struct Card {
     pub id: EntryId,
     pub question: ApprovalQuestion,
     pub state: CardState,
+    /// The connection was changed or deleted since. The query will not run, and what the user
+    /// says about the old connection must not last.
+    is_outdated: bool,
     asked: Instant,
     /// Goes on while the computer sleeps.
     asked_at: SystemTime,
@@ -73,11 +81,20 @@ impl Card {
     }
 }
 
+fn now() -> Moment {
+    Moment {
+        wall: SystemTime::now(),
+        steady: Instant::now(),
+    }
+}
+
 #[derive(Default)]
 struct Cards {
     /// From the moment somebody starts to open it until it is really gone. Several questions can
     /// come at once, and only one of them may open the window.
     has_window: bool,
+    /// Agents that the user does not want to be asked about for a while.
+    permits: Permits,
     cards: Vec<Card>,
     answers: Vec<(EntryId, oneshot::Sender<Approval>)>,
 }
@@ -127,18 +144,68 @@ impl Desk {
         } else {
             CardState::Refused
         };
-        {
-            let cards = self.lock();
-            let card = cards.cards.iter().find(|card| card.id == id);
-            let is_open = card.is_some_and(|card| {
-                let is_too_fast = approve && card.asked.elapsed() < APPROVE_LOCK;
-                !card.left().is_zero() && !is_too_fast
-            });
-            if !is_open {
-                return false;
-            }
+        self.can_be_answered(id, approve) && self.settle(id, state)
+    }
+
+    /// Approves the question, and for an hour everything else that this agent asks on the same
+    /// connection, also what waits already. Returns `false` if the answer does not count. Then
+    /// there is no permit either.
+    pub fn allow(&self, id: EntryId) -> bool {
+        if !self.can_be_answered(id, true) || !self.settle(id, CardState::Allowed) {
+            return false;
         }
-        self.settle(id, state)
+        let covered: Vec<_> = {
+            let cards = self.lock();
+            let Cards { permits, cards, .. } = &*cards;
+            let waiting = cards.iter().filter(|card| {
+                let question = &card.question;
+                card.state == CardState::Waiting
+                    && permits.cover(question.agent_id, &question.request, now())
+            });
+            waiting.map(|card| card.id).collect()
+        };
+        for id in covered {
+            self.settle(id, CardState::Covered);
+        }
+        true
+    }
+
+    fn can_be_answered(&self, id: EntryId, approve: bool) -> bool {
+        let cards = self.lock();
+        let card = cards.cards.iter().find(|card| card.id == id);
+        card.is_some_and(|card| {
+            let is_too_fast = approve && card.asked.elapsed() < APPROVE_LOCK;
+            !card.left().is_zero() && !is_too_fast
+        })
+    }
+
+    /// Permits to read without a question, with the time that each of them still lasts.
+    pub fn permits(&self) -> Vec<(Permit, Duration)> {
+        let now = now();
+        let mut cards = self.lock();
+        let valid = cards.permits.valid(now).iter();
+        let valid = valid.filter_map(|permit| Some((permit.clone(), permit.left(now)?)));
+        valid.collect()
+    }
+
+    /// From now on every agent has to ask again.
+    pub fn withdraw_permits(&self) {
+        self.lock().permits.withdraw_all();
+        tracing::info!("every agent has to ask again");
+    }
+
+    /// The agent has disconnected. Returns whether it had a permit.
+    pub fn forget_agent(&self, agent: AgentId) -> bool {
+        self.lock().permits.forget_agent(agent)
+    }
+
+    /// The connection was changed or deleted. Returns whether there was a permit for it.
+    pub fn forget_connection(&self, id: &ProfileId) -> bool {
+        let mut cards = self.lock();
+        for card in &mut cards.cards {
+            card.is_outdated |= card.question.request.connection().id() == id;
+        }
+        cards.permits.forget_connection(id)
     }
 
     /// The user has closed the window, or the app ends.
@@ -187,15 +254,33 @@ impl Desk {
     fn settle(&self, id: EntryId, state: CardState) -> bool {
         let is_last = {
             let mut cards = self.lock();
+            let cards = &mut *cards;
             let card = cards.cards.iter_mut().find(|card| card.id == id);
             let Some(card) = card.filter(|card| card.state == CardState::Waiting) else {
                 return false;
             };
             card.state = state;
+            if state == CardState::Allowed && !card.is_outdated {
+                // Before the agent hears of it: afterwards it can be gone at any time, and then
+                // nobody would take the permit back.
+                let ApprovalQuestion {
+                    agent_id,
+                    agent,
+                    request,
+                    ..
+                } = &card.question;
+                cards.permits.give(*agent_id, agent, request, now());
+                tracing::info!(
+                    entry = id.0,
+                    agent = agent_id.0,
+                    "agent may read without a question"
+                );
+            }
             let place = cards.answers.iter().position(|(known, _)| *known == id);
             if let Some((_, answer)) = place.map(|place| cards.answers.swap_remove(place)) {
                 let approval = match state {
-                    CardState::Approved => Approval::Approved,
+                    CardState::Approved | CardState::Allowed => Approval::Approved,
+                    CardState::Covered => Approval::AllowedBefore,
                     CardState::Expired => Approval::Expired,
                     CardState::NotAsked => Approval::NotAsked,
                     _ => Approval::Refused,
@@ -238,6 +323,9 @@ impl ApprovalDesk for Desk {
         let (answer, answered) = oneshot::channel();
         {
             let mut cards = self.lock();
+            if (cards.permits).allow(question.agent_id, &question.request, now()) {
+                return Approval::AllowedBefore;
+            }
             if !cards.has_place_for(question.agent_id) {
                 tracing::warn!(entry = id.0, "too many questions of agents are waiting");
                 return Approval::TooMany;
@@ -246,6 +334,7 @@ impl ApprovalDesk for Desk {
                 id,
                 question: question.clone(),
                 state: CardState::Waiting,
+                is_outdated: false,
                 asked: Instant::now(),
                 asked_at: SystemTime::now(),
             });

@@ -44,6 +44,50 @@ test('says on every screen that agents see real values', async () => {
   app.unmount()
 })
 
+test('says on every screen who reads without a question, and takes it back', async () => {
+  const calls: string[] = []
+  let unasked = [
+    { agent: 'nice\u202e', connection: 'Main', leftMs: 3_540_000 },
+    { agent: 'nice\u202e', connection: 'Reports', leftMs: 60_000 },
+  ]
+  mockIPC((command) => {
+    calls.push(command)
+    if (command === 'load_tabs') return { tabs: [], active: 0 }
+    if (command === 'masking_off_for') return null
+    if (command === 'ask_again') unasked = []
+    return command === 'unasked_agents' ? unasked : []
+  })
+  const app = mount(App)
+  await flushPromises()
+  // The agent has chosen its name.
+  const lines = app.findAll('aside li').map((line) => line.text().replace(/\s+/g, ' '))
+  expect(lines).toEqual([
+    '“nice\\u202e” may read Main without asking you. Time left: 59:00',
+    '“nice\\u202e” may read Reports without asking you. Time left: 1:00',
+  ])
+  expect(app.text()).not.toContain('REAL')
+
+  const again = () => app.findAll('button').find((button) => button.text() === 'Ask me again')
+  await again()!.trigger('click')
+  await flushPromises()
+  expect(calls).toContain('ask_again')
+  expect(again()).toBeUndefined()
+  app.unmount()
+})
+
+test('one notice does not depend on the other', async () => {
+  mockIPC((command) => {
+    if (command === 'load_tabs') return { tabs: [], active: 0 }
+    if (command === 'unasked_agents') throw new Error('sample')
+    return command === 'masking_off_for' ? 90_000 : []
+  })
+  const app = mount(App)
+  await flushPromises()
+
+  expect(app.text()).toContain('Agents see REAL personal data for 1:30')
+  app.unmount()
+})
+
 test('what is not saved is still there after a look at another view', async () => {
   let refuse: (error: unknown) => void = () => {}
   const calls: string[] = []

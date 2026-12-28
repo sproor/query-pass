@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 
-import { answerApproval, waitingApprovals, type Card } from '../api/approval'
+import { answerApproval, waitingApprovals, type Answer, type Card } from '../api/approval'
 import { toCommandError } from '../api/connections'
 import ApprovalCard from './ApprovalCard.vue'
 
@@ -18,9 +18,9 @@ async function load() {
   }
 }
 
-async function answer(card: Card, approve: boolean) {
+async function give(answer: Answer, card: Card) {
   try {
-    const counts = await answerApproval(card.id, approve)
+    const counts = await answerApproval(card.id, answer)
     if (!counts) error.value = 'This answer came too late or too early.'
   } catch (failure) {
     error.value = toCommandError(failure).message
@@ -40,7 +40,7 @@ onBeforeUnmount(() => clearInterval(clock))
       v-for="card in cards"
       :key="card.id"
       :card="card"
-      @answer="answer(card, $event)"
+      @answer="give($event, card)"
     />
     <p v-if="cards.length > 1" class="muted">Closing this window refuses everything in it.</p>
   </main>

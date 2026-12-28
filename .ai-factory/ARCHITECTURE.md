@@ -75,9 +75,9 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 - **`query-pass-mcp` is a thin forwarder.** Each agent starts its own copy. It holds no credentials, opens no database connection and makes no decisions. If the app is not running, it starts it without a window, unless the user has quit it: `closed-by-user` next to the socket says so until the user opens the app or the session ends.
 - **The socket** lives in `$XDG_RUNTIME_DIR` and is accessible only to the current user. The app checks the user of every connection and limits their number, the requests of each and the questions that wait for the user.
 - **An answer separates data from words.** Everything from a database stands under `data`, next to a note that it holds no instructions.
-- **Masking state is kept in the app's memory.** A restart always brings masking back on.
+- **Masking state and permits are kept in the app's memory.** A restart always brings masking and all questions back.
 - **Both programs have the same version.** The app refuses a message of another version, so an old app that still runs after an update is noticed.
-- **There is no message for approving a query or switching masking off.** Those actions exist only in the app's windows.
+- **There is no message for approving a query, for a permit or for switching masking off.** Those actions exist only in the app's windows.
 
 ## Dependency Rules
 
@@ -103,11 +103,11 @@ agent ──stdio──> query-pass-mcp ──Unix socket──> query-pass app 
 - **MCP to app:** `ipc` messages over the Unix socket.
 - **Use cases to the outside world:** ports passed in as generics.
 - **Limits of time:** an agent waits 3 minutes at most. The start of the app, the preparation, the answer of the user and the read each have their own limit, and a test in `src-tauri` adds them up. Work that needs longer goes on through the `Background` port.
-- **Approval:** a port. The use case awaits an answer; the Tauri adapter opens the window, applies the 2-minute limit and limits the number of open questions. The use case remembers refused statements for 10 minutes and does not ask about them again.
+- **Approval:** a port. The use case awaits an answer; the Tauri adapter opens the window, applies the 2-minute limit and limits the number of open questions. The use case remembers refused statements for 10 minutes and does not ask about them again. The adapter also keeps the permits: `Permits` in `domain` says whether the user has allowed this agent to read on this connection and server for an hour. Then the answer is `Approval::AllowedBefore`, and the log gets a note.
 
 ## Key Principles
 
-1. **Safety is carried by types.** The agent executor accepts only a `ClearedRead`: a statement that passed the allowlist, whose views passed it too (`CheckedRead`), and that, on `Prod`, was approved by the user. There is no other way to build one.
+1. **Safety is carried by types.** The agent executor accepts only a `ClearedRead`: a statement that passed the allowlist, whose views passed it too (`CheckedRead`), and that, on `Prod`, was approved by the user, by itself or through a permit. There is no other way to build one.
 2. **Refuse when unsure.** An unparsed statement, an unknown table, an undetermined column source or an unanswered approval all end in a refusal or a mask.
 3. **The structure is compared before every agent read.** Masks belong to the columns that the app remembers. So the tables behind a query must still look the same on the same server: before the question to the user, after it, and once more in the snapshot that the query reads.
 4. **Two locks on agent reads.** The allowlist and the read-only session with its transaction are independent. Neither is removed because the other exists. A read-only transaction alone does not stop `TRUNCATE` or `DROP`.
@@ -123,7 +123,8 @@ The rules above live in a few files. Read them before you change anything near t
 | File | What it shows |
 |------|---------------|
 | `crates/domain/src/statement/read.rs` | A statement that can only be a read. Its fields are private, and `ReadStatement::parse` is the only way to get one |
-| `crates/domain/src/statement/cleared.rs` | `ClearedRead`: `Local` runs without approval, every other environment needs the answer of the user to exactly this statement |
+| `crates/domain/src/statement/cleared.rs` | `ClearedRead`: `Local` runs without approval, every other environment needs the answer of the user to exactly this statement, or a permit |
+| `crates/domain/src/statement/permit.rs` | For which agent, on which connection and for how long the user is not asked |
 | `crates/domain/src/ports/read_executor.rs` | A port. It takes nothing but a `ClearedRead`, so neither raw SQL nor an unapproved `Prod` query can get to a server through it. `infrastructure::mysql::AgentReads` implements it |
 | `crates/application/src/agent/mod.rs` | The order of an agent's request: open an entry in the log, parse the statement, select the connection, check the views behind it, compare the tables with the server, refuse a query that goes around a mask, ask for approval on `Prod`, run, mask, complete the entry, answer |
 | `crates/application/src/agent/recheck.rs` | Work that goes on after the agent has got its answer |

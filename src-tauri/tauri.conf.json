@@ -23,7 +23,7 @@
     "license": "MIT",
     "category": "DeveloperTool",
     "shortDescription": "SQL client for MySQL with several logins and AI agents",
-    "longDescription": "Runs SQL against several MySQL logins and picks the right one for each query. AI agents can read through its MCP server: every query on production needs an approval, and personal data is masked.",
+    "longDescription": "Runs SQL against several MySQL logins and picks the right one for each query. AI agents can read through its MCP server: queries on production need an approval, and personal data is masked.",
     "linux": {
       "deb": {
         "desktopTemplate": "linux/query-pass.desktop",

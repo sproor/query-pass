@@ -18,9 +18,10 @@ pub const QUERY: &str = "\
 Runs one read-only MySQL 8 statement: a SELECT (with joins, subqueries, WITH, UNION, window \
 functions) or EXPLAIN of a SELECT.
 
-Every query on prod waits up to 2 minutes for the user's approval. Ask for everything you need in \
-few queries, and have at most 3 of them waiting. If the user refuses or does not answer, stop: do \
-not send the query again, also not in other words, and ask the user how to go on.
+A query on prod waits up to 2 minutes for the user's approval, unless the user has allowed this \
+session to read without it for a while. Ask for everything you need in few queries, and have at \
+most 3 of them waiting. If the user refuses or does not answer, stop: do not send the query \
+again, also not in other words, and ask the user how to go on.
 
 Not allowed:
 - comments of any kind, a second statement, INTO, FOR UPDATE and other locks, SQL_ modifiers

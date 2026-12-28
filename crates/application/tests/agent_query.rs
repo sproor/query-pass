@@ -1216,12 +1216,54 @@ async fn the_log_tells_that_a_cancelled_query_was_running() {
         }
     };
 
-    world.queries().handle(request, gives_up).await;
+    world.queries().handle(request.clone(), gives_up).await;
 
     let (completion, _) = world.entry();
     assert_eq!(completion.outcome, AgentOutcome::Cancelled);
     assert_eq!(completion.connection.as_deref(), Some("Connection main"));
     assert!(completion.note.unwrap().contains("you had approved it"));
+
+    *world.desk.approval.lock().unwrap() = Some(Approval::AllowedBefore);
+    world.server.received.lock().unwrap().clear();
+    let gives_up = async {
+        while world.server.received.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    };
+    world.queries().handle(request, gives_up).await;
+
+    let note = world.entry().0.note.unwrap();
+    assert!(note.contains("it was running"), "{note}");
+    assert!(note.contains("you did not approve"), "{note}");
+    assert!(!note.contains("you had approved it"), "{note}");
+}
+
+#[tokio::test]
+async fn the_log_tells_what_the_user_did_not_approve_itself() {
+    let memory = memory();
+    let world = world(memory);
+    *world.desk.approval.lock().unwrap() = Some(Approval::AllowedBefore);
+
+    // The rows are masked as after any other question.
+    let answer = world.query(Prod, SQL).await;
+    assert!(!answer.is_refusal);
+    assert!(!answer.text.contains("private-email"), "{}", answer.text);
+    assert!(answer.text.contains("masked_columns"), "{}", answer.text);
+    let (completion, _) = world.entry();
+    assert_eq!(completion.outcome, AgentOutcome::Answered);
+    assert!(completion.note.unwrap().contains("you did not approve"));
+
+    // A failure keeps its own note, and the agent learns nothing about the permit.
+    let failed = ReadError::Connect(ConnectError::AccessDenied);
+    *world.server.answer.lock().unwrap() = Some(Err(failed));
+    let answer = world.query(Prod, SQL).await;
+    let note = world.entry().0.note.unwrap();
+    assert!(note.contains("; you did not approve"), "{note}");
+    assert!(!answer.text.contains("approve"), "{}", answer.text);
+
+    // Nothing ran, so there is nothing to tell.
+    world.query(Prod, "DELETE FROM users").await;
+    assert_eq!(world.entry().0.note, None);
 }
 
 #[tokio::test]

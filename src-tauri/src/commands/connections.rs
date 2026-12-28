@@ -8,10 +8,10 @@ use query_pass_domain::{
     schema::Catalog,
 };
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use super::{CommandError, ErrorKind};
-use crate::composition::Services;
+use crate::{composition::Services, tray};
 
 /// The settings of a connection, as the form shows them. The password only goes to Rust, in an
 /// argument of its own, and never comes back.
@@ -77,8 +77,16 @@ pub async fn list_connections(
     Ok(listed.into_iter().map(ConnectionView::from).collect())
 }
 
+/// What the user has allowed was for the connection as it was.
+fn forget_permits(app: &AppHandle, services: &Services, id: &ProfileId) {
+    if services.desk.forget_connection(id) {
+        tray::refresh(app);
+    }
+}
+
 #[tauri::command]
 pub async fn save_connection(
+    app: AppHandle,
     services: State<'_, Services>,
     settings: ConnectionForm,
     password: Option<String>,
@@ -88,12 +96,14 @@ pub async fn save_connection(
     if settings.id.0.is_empty() {
         settings.id = new_id()?;
     }
+    let id = settings.id.clone();
     let request = SaveRequest {
         settings,
         password: password.map(Secret::new),
         without_check,
     };
     services.connections.save(request).await?;
+    forget_permits(&app, &services, &id);
     Ok(())
 }
 
@@ -108,11 +118,15 @@ pub async fn check_connection(
 
 #[tauri::command]
 pub async fn delete_connection(
+    app: AppHandle,
     services: State<'_, Services>,
     id: String,
 ) -> Result<(), CommandError> {
-    let deleted = services.connections.delete(&ProfileId(id)).await;
-    deleted.map_err(CommandError::other)
+    let id = ProfileId(id);
+    let deleted = services.connections.delete(&id).await;
+    deleted.map_err(CommandError::other)?;
+    forget_permits(&app, &services, &id);
+    Ok(())
 }
 
 #[tauri::command]

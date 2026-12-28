@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, useTemplateRef } from 'vue'
+import { nextTick, onBeforeUnmount, ref, useTemplateRef, type Ref } from 'vue'
 
+import { askAgain, unaskedAgents, type UnaskedAgent } from './api/approval'
 import { maskingOffFor, turnMaskingOff, turnMaskingOn } from './api/masking'
+import SafeText from './components/SafeText.vue'
 import { minutes } from './text'
 import ActivityLogView from './views/ActivityLogView.vue'
 import ConnectionsView from './views/ConnectionsView.vue'
@@ -23,20 +25,26 @@ const query = useTemplateRef('query')
 
 /** Milliseconds until masking comes back, or `null` if it is on. */
 const offFor = ref<number | null>(null)
-async function loadMasking() {
+/** Agents that read `Prod` without a question. */
+const unasked = ref<UnaskedAgent[]>([])
+/** Each by itself: a failure of one must not hide what the other has to say. */
+async function show<T>(state: Ref<T>, load: () => Promise<T>) {
   try {
-    offFor.value = await maskingOffFor()
+    state.value = await load()
   } catch {
     // The next try comes in a second.
   }
 }
-void loadMasking()
-const clock = setInterval(loadMasking, 1000)
+async function loadState() {
+  await Promise.all([show(offFor, maskingOffFor), show(unasked, unaskedAgents)])
+}
+void loadState()
+const clock = setInterval(loadState, 1000)
 onBeforeUnmount(() => clearInterval(clock))
 
 async function turn(change: () => Promise<void>) {
   await change()
-  await loadMasking()
+  await loadState()
 }
 
 async function openQuery(sql: string) {
@@ -83,13 +91,23 @@ async function openQuery(sql: string) {
         />
       </KeepAlive>
     </div>
+    <!-- At the bottom, so that “Run” and the tabs do not move under the mouse. -->
+    <aside v-if="unasked.length > 0" class="unasked" role="status">
+      <ul>
+        <li v-for="(agent, index) in unasked" :key="index">
+          “<SafeText :text="agent.agent" is-name />” may read {{ agent.connection }} without asking
+          you. Time left: {{ minutes(agent.leftMs) }}
+        </li>
+      </ul>
+      <button @click="turn(askAgain)">Ask me again</button>
+    </aside>
   </div>
 </template>
 
 <style scoped>
 .app {
   display: grid;
-  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
   height: 100%;
 }
 
@@ -121,6 +139,33 @@ nav [aria-current] {
 }
 
 .off button {
+  border: 1px solid currentColor;
+}
+
+.unasked {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 6px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--prod);
+  font-weight: 600;
+}
+
+/* Agents choose their names, and the button has to stay in sight. */
+.unasked ul {
+  min-width: 0;
+  max-height: 6em;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  list-style: none;
+}
+
+.unasked button {
+  flex: none;
   border: 1px solid currentColor;
 }
 

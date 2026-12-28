@@ -1,9 +1,11 @@
-error[E0451]: fields `connection` and `statement` of struct `ClearedRead` are private
- --> tests/must_not_compile/made_by_hand.rs:8:9
-  |
-7 |     ClearedRead {
-  |     ----------- in this type
-8 |         connection,
-  |         ^^^^^^^^^^ private field
-9 |         statement,
-  |         ^^^^^^^^^ private field
+error[E0451]: fields `connection`, `statement` and `is_unasked` of struct `ClearedRead` are private
+  --> tests/must_not_compile/made_by_hand.rs:8:9
+   |
+ 7 |     ClearedRead {
+   |     ----------- in this type
+ 8 |         connection,
+   |         ^^^^^^^^^^ private field
+ 9 |         statement,
+   |         ^^^^^^^^^ private field
+10 |         is_unasked: true,
+   |         ^^^^^^^^^^ private field

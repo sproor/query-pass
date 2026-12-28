@@ -92,6 +92,8 @@ fn start(is_background: bool) -> Result<i32, Box<dyn std::error::Error>> {
             commands::activity::activity_answer,
             commands::approval::waiting_approvals,
             commands::approval::answer_approval,
+            commands::approval::unasked_agents,
+            commands::approval::ask_again,
         ])
         .build(tauri::generate_context!())?;
     Ok(app.run_return(lifecycle::on_event))

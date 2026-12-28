@@ -5,7 +5,7 @@
 query-pass is a desktop app for Linux. It is for people whose access to MySQL is split between logins, servers and SSH tunnels, and who want Claude Code or Codex to look at the data safely.
 
 - You write a query. The app finds the login that can run it.
-- An agent asks for a query. You see it first and approve or refuse it.
+- An agent asks for a query. You see it first and approve or refuse it. If you trust it with the task, let it read for an hour without questions.
 
 ![The query window with a result](docs/images/query.png)
 
@@ -16,7 +16,7 @@ query-pass is a desktop app for Linux. It is for people whose access to MySQL is
 The package is built for Ubuntu 24.04 on a 64-bit PC. Download the `.deb` file from [Releases](https://github.com/sproor/query-pass/releases), then:
 
 ```bash
-sudo apt install ./query-pass_0.1.0_amd64.deb
+sudo apt install ./query-pass_0.2.0_amd64.deb
 ```
 
 Open **query-pass** from the menu of applications.
@@ -38,7 +38,7 @@ Tick **Available to AI agents, for reading only** in the settings of a connectio
 claude mcp add --scope user query-pass -- /usr/bin/query-pass-mcp
 ```
 
-Ask Claude something about your data. On `Prod` a window opens for every query, and you have 2 minutes to answer. For Codex, see [Agents](docs/agents.md#codex).
+Ask Claude something about your data. On `Prod` a window opens for every query until you allow an hour without questions. You have 2 minutes to answer. For Codex, see [Agents](docs/agents.md#codex).
 
 ## What agents get
 

@@ -8,7 +8,7 @@ use mysql_async::{Error, QueryResult, prelude::Queryable};
 use query_pass_domain::{
     activity::AgentId,
     ports::{ReadError, ReadExecutor, ReadRows, Standing, Tunnels},
-    profile::{Connection, Environment, Secret},
+    profile::{Connection, Secret},
     result::{Row, Value},
     statement::{ClearedRead, Shape},
 };
@@ -27,8 +27,8 @@ const MAX_COLUMNS: usize = 4096;
 /// Queries of agents that may be on servers at the same time. One that does not stop keeps its
 /// place, so stuck queries cannot pile up.
 const MAX_AT_ONCE: usize = 4;
-/// The rest is kept for reads that the user has just approved.
-const MAX_LOCAL: usize = 3;
+/// `Local`, or allowed by a permit. The rest is kept for reads that the user has just approved.
+const MAX_UNASKED: usize = 3;
 const MAX_PER_AGENT: usize = 2;
 const INTERRUPTED: u16 = 1317;
 const TIME_LIMIT_REACHED: u16 = 3024;
@@ -66,7 +66,7 @@ pub struct AgentReads<T> {
 #[derive(Debug, Clone)]
 struct Places {
     all: Arc<Semaphore>,
-    local: Arc<Semaphore>,
+    unasked: Arc<Semaphore>,
     agents: Arc<Mutex<HashMap<AgentId, Arc<Semaphore>>>>,
 }
 
@@ -76,7 +76,7 @@ impl Places {
     fn new() -> Self {
         Self {
             all: Arc::new(Semaphore::new(MAX_AT_ONCE)),
-            local: Arc::new(Semaphore::new(MAX_LOCAL)),
+            unasked: Arc::new(Semaphore::new(MAX_UNASKED)),
             agents: Arc::default(),
         }
     }
@@ -90,10 +90,10 @@ impl Places {
     }
 
     /// Always in the same order, so two reads cannot wait for each other.
-    async fn take(&self, agent: AgentId, is_local: bool) -> Result<Place, AcquireError> {
+    async fn take(&self, agent: AgentId, is_unasked: bool) -> Result<Place, AcquireError> {
         let mut place = vec![self.of_agent(agent).acquire_owned().await?];
-        if is_local {
-            place.push(Arc::clone(&self.local).acquire_owned().await?);
+        if is_unasked {
+            place.push(Arc::clone(&self.unasked).acquire_owned().await?);
         }
         place.push(Arc::clone(&self.all).acquire_owned().await?);
         Ok(place)
@@ -124,6 +124,7 @@ struct Order {
     sql: String,
     /// What the tables must still look like, and on which server.
     shape: Shape,
+    is_unasked: bool,
 }
 
 impl<T: Tunnels + Clone + Send + Sync + 'static> ReadExecutor for AgentReads<T> {
@@ -139,6 +140,7 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> ReadExecutor for AgentReads<T> 
             database: read.database().map(str::to_owned),
             sql: read.sql().to_owned(),
             shape: read.shape().clone(),
+            is_unasked: read.is_unasked(),
         };
         self.run(agent, order).await
     }
@@ -147,8 +149,7 @@ impl<T: Tunnels + Clone + Send + Sync + 'static> ReadExecutor for AgentReads<T> 
 impl<T: Tunnels + Clone + Send + Sync + 'static> AgentReads<T> {
     async fn run(&self, agent: AgentId, order: Order) -> Result<ReadRows, ReadError> {
         let started = Instant::now();
-        let is_local = order.connection.environment() == Environment::Local;
-        let place = self.places.take(agent, is_local);
+        let place = self.places.take(agent, order.is_unasked);
         let place = timeout_at(started + self.limits.place, place).await;
         let Ok(Ok(place)) = place else {
             tracing::warn!("too many queries of agents at once");

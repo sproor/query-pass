@@ -133,7 +133,7 @@ async function save(withoutCheck: boolean) {
       <label>
         Environment
         <select v-model="form.environment" name="environment">
-          <option value="prod">Prod: agents ask you before every query</option>
+          <option value="prod">Prod: agents have to ask you first</option>
           <option value="local" :disabled="!canBeLocal">Local: agents run queries at once</option>
         </select>
         <span v-if="!canBeLocal" class="muted">

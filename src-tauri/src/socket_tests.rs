@@ -20,6 +20,7 @@ fn versioned(line: &str) -> String {
 struct Echo {
     ended: Arc<AtomicUsize>,
     asked: Arc<BlockingMutex<Vec<AgentRequest>>>,
+    gone: Arc<BlockingMutex<Vec<AgentId>>>,
 }
 
 impl Answers for Echo {
@@ -43,6 +44,10 @@ impl Answers for Echo {
             Question::Query { sql } => answer(sql),
             other => answer(format!("{other:?}")),
         }
+    }
+
+    fn gone(&self, agent: AgentId) {
+        self.gone.lock().unwrap().push(agent);
     }
 }
 
@@ -388,4 +393,33 @@ async fn an_agent_that_never_reads_loses_everything_that_waits() {
     sleep(WRITE_LIMIT + Duration::from_secs(1)).await;
 
     app.wait_for_ended(1).await;
+}
+
+/// Permits end with the agent, so the app has to hear of it once, after its last request.
+#[tokio::test]
+async fn the_end_of_an_agent_is_told_once() {
+    let app = App::start();
+    let mut first = app.connect().await;
+    let mut second = app.connect().await;
+    first.ask(1, "wait").await;
+    second.ask(1, "SELECT 1").await;
+    while app.echo.asked.lock().unwrap().len() < 2 {
+        sleep(Duration::from_millis(1)).await;
+    }
+    let number = {
+        let asked = app.echo.asked.lock().unwrap();
+        let waits = Question::Query {
+            sql: "wait".to_owned(),
+        };
+        asked.iter().find(|it| it.question == waits).unwrap().id
+    };
+    assert!(app.echo.gone.lock().unwrap().is_empty());
+
+    drop(first);
+
+    while app.echo.gone.lock().unwrap().is_empty() {
+        sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(app.echo.ended.load(SeqCst), 1);
+    assert_eq!(*app.echo.gone.lock().unwrap(), [number]);
 }

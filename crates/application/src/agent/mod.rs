@@ -91,26 +91,56 @@ impl<S, K, R, T, E, A, C, B> fmt::Debug for AgentQueries<S, K, R, T, E, A, C, B>
 
 /// How far a query has got. It outlives a query that the agent gives up.
 #[derive(Default)]
-struct Reached(Mutex<Option<String>>);
+struct Reached(Mutex<Option<OnServer>>);
+
+struct OnServer {
+    connection: String,
+    is_unasked: bool,
+}
+
+/// The log has to tell what the user may not have seen. The question can have been open when the
+/// user allowed the agent to read on.
+const NOT_APPROVED: &str = "you did not approve this query itself, because you allowed the agent \
+                            to read here without asking";
 
 impl Reached {
     /// From now on the query can be on the server of this connection.
-    fn server(&self, connection: &str) {
+    fn server(&self, connection: &str, is_unasked: bool) {
         let mut reached = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *reached = Some(connection.to_owned());
+        *reached = Some(OnServer {
+            connection: connection.to_owned(),
+            is_unasked,
+        });
+    }
+
+    fn into_inner(self) -> Option<OnServer> {
+        self.0.into_inner().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Without this the log would look as if nothing had ever run.
-    fn add_to(self, reply: Reply, environment: Environment) -> Reply {
-        let reached = self.0.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let Some(connection) = reached else {
+    fn add_to_cancelled(self, reply: Reply, environment: Environment) -> Reply {
+        let Some(reached) = self.into_inner() else {
             return reply;
         };
+        let running = "it was running when the agent gave up";
         let note = match environment {
-            Environment::Prod => "you had approved it, and it was running when the agent gave up",
-            Environment::Local => "it was running when the agent gave up",
+            Environment::Prod if reached.is_unasked => format!("{running}; {NOT_APPROVED}"),
+            Environment::Prod => format!("you had approved it, and {running}"),
+            Environment::Local => running.to_owned(),
         };
-        reply.on(&connection).with_note(note)
+        reply.on(&reached.connection).with_note(note)
+    }
+
+    fn add_to(self, mut reply: Reply, environment: Environment) -> Reply {
+        let is_unasked = self.into_inner().is_some_and(|reached| reached.is_unasked);
+        if environment == Environment::Local || !is_unasked {
+            return reply;
+        }
+        let note = match reply.note.take() {
+            Some(note) => format!("{note}; {NOT_APPROVED}"),
+            None => NOT_APPROVED.to_owned(),
+        };
+        reply.with_note(note)
     }
 }
 
@@ -203,9 +233,9 @@ where
         let reply = match race(cancelled, answered).await {
             First::Left(()) => {
                 let reply = Reply::refused(AgentOutcome::Cancelled, "The request was cancelled.");
-                reached.add_to(reply, entry.environment)
+                reached.add_to_cancelled(reply, entry.environment)
             }
-            First::Right(reply) => reply,
+            First::Right(reply) => reached.add_to(reply, entry.environment),
         };
         let completion = Completion {
             took_ms: millis(started.elapsed()),
@@ -280,7 +310,7 @@ where
         let cleared = self.clear(agent, entry, id, &statement, &plan).await;
         let (cleared, was_unmasked) = cleared.map_err(|reply| reply.on(&name))?;
 
-        reached.server(&name);
+        reached.server(&name, cleared.is_unasked());
         let read = self.run(agent, &cleared).await;
         let read = read.map_err(|reply| reply.on(&name))?;
         let rules = self.rules().await.map_err(|reply| reply.on(&name))?;
@@ -429,8 +459,8 @@ where
         matches!(race(ended, limit).await, First::Left(()))
     }
 
-    /// Clears the statement for its server. On `Prod` the user decides. Also returns whether
-    /// masking was off at that moment.
+    /// Clears the statement for its server. On `Prod` the user decides, now or with a permit
+    /// that still holds. Also returns whether masking was off at that moment.
     async fn clear(
         &self,
         agent: AgentId,
@@ -449,13 +479,7 @@ where
             let cleared = cleared.map_err(not_cleared)?;
             return Ok((cleared, is_unmasked));
         }
-        if self.was_refused(statement.sql()) {
-            tracing::info!(entry = id.0, "the user has refused this query already");
-            let text = "The user has refused this query a short time ago, so it was not shown \
-                        again. Do not repeat it, also not in other words. Ask the user how to go on.";
-            return Err(Reply::refused(AgentOutcome::Refused, text)
-                .with_note("you refused the same query less than 10 minutes ago"));
-        }
+        self.refuse_refused(id, statement.sql())?;
 
         let question = ApprovalQuestion {
             agent: entry.agent.clone(),
@@ -466,8 +490,11 @@ where
         };
         let approval = self.approvals.ask(id, &question).await;
         tracing::info!(entry = id.0, ?approval, "approval answered");
-        if approval == Approval::Refused {
-            self.remember_refusal(statement.sql());
+        match approval {
+            Approval::Refused => self.remember_refusal(statement.sql()),
+            // The same text can have waited next to the one that the user refused.
+            Approval::AllowedBefore => self.refuse_refused(id, statement.sql())?,
+            _ => {}
         }
         let cleared = ClearedRead::after_approval(question.request, approval);
         let cleared = cleared.map_err(not_cleared)?;
@@ -485,6 +512,17 @@ where
                  again.",
             )),
         }
+    }
+
+    fn refuse_refused(&self, id: EntryId, sql: &str) -> Result<(), Reply> {
+        if !self.was_refused(sql) {
+            return Ok(());
+        }
+        tracing::info!(entry = id.0, "the user has refused this query already");
+        let text = "The user has refused this query a short time ago. Do not repeat it, also not in \
+                    other words. Ask the user how to go on.";
+        Err(Reply::refused(AgentOutcome::Refused, text)
+            .with_note("you refused the same query less than 10 minutes ago"))
     }
 
     /// The name of an agent proves nothing, so a refusal counts for all of them.

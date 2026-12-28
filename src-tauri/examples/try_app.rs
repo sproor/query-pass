@@ -248,7 +248,7 @@ const HELP: &str = "
 Type a number and Enter. The answers appear here.
   1  one question on Prod: approve it, refuse it, or wait 2 minutes
      (after a refusal the same query is not shown again for 10 minutes)
-  2  three questions at the same time
+  2  three questions at the same time, from one agent: an hour without questions ends all three
   3  a long statement: it has to be scrolled to its end
   4  a statement and a name with letters that deceive the eye
   5  a question that the agent takes back after 5 seconds

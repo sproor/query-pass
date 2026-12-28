@@ -29,6 +29,8 @@ const COMMANDS: &[&str] = &[
     "activity_answer",
     "waiting_approvals",
     "answer_approval",
+    "unasked_agents",
+    "ask_again",
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

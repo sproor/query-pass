@@ -36,6 +36,7 @@ fn the_main_window_cannot_approve() {
     assert!(!permissions.iter().any(|name| name.contains("approval")));
     // The test above shows that the approval window cannot do this.
     assert!(permissions.contains(&"allow-turn-masking-off".to_owned()));
+    assert!(permissions.contains(&"allow-ask-again".to_owned()));
 }
 
 #[test]

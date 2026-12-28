@@ -25,7 +25,7 @@ use query_pass_application::{
     masking_settings::MaskingState,
 };
 use query_pass_domain::{
-    activity::{ActivityFilter, EntryId, SavedActivity},
+    activity::{ActivityFilter, AgentId, EntryId, SavedActivity},
     ports::{ActivityLog, SecretError, SecretStore},
     profile::{ConnectionSettings, Environment, ProfileId, Secret, Tls},
 };
@@ -107,6 +107,8 @@ impl Log {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum User {
     Approves,
+    /// And does not want to be asked about this agent for an hour.
+    Allows,
     Refuses,
     IsAway,
 }
@@ -130,6 +132,10 @@ impl Screen for Window {
                 User::Approves => {
                     sleep(APPROVE_LOCK + Duration::from_millis(20)).await;
                     desk.answer(id, true);
+                }
+                User::Allows => {
+                    sleep(APPROVE_LOCK + Duration::from_millis(20)).await;
+                    desk.allow(id);
                 }
                 User::Refuses => {
                     desk.answer(id, false);
@@ -159,7 +165,7 @@ type Queries = AgentQueries<
 >;
 
 #[derive(Clone)]
-struct Core(Arc<Queries>);
+struct Core(Arc<Queries>, Desk);
 
 impl Answers for Core {
     async fn ask(
@@ -168,6 +174,10 @@ impl Answers for Core {
         cancelled: impl Future<Output = ()> + Send,
     ) -> AgentAnswer {
         self.0.handle(request, cancelled).await
+    }
+
+    fn gone(&self, agent: AgentId) {
+        self.1.forget_agent(agent);
     }
 }
 
@@ -214,7 +224,7 @@ impl App {
             Arc::clone(&masking),
         );
         let listener = socket::listen(&run.join("query-pass/app.sock")).unwrap();
-        let core = Core(Arc::new(queries));
+        let core = Core(Arc::new(queries), desk.clone());
         tokio::spawn(socket::serve(listener, socket::own_user().unwrap(), core));
 
         let app = Self {
@@ -252,6 +262,20 @@ impl App {
         let request = SaveRequest {
             settings,
             password: Some(Secret::new(DIRECT.password.to_owned())),
+            without_check: false,
+        };
+        self.connections.save(request).await.unwrap();
+    }
+
+    /// Changes nothing but the port of a connection.
+    pub async fn move_to_port(&self, id: &ProfileId, port: u16) {
+        let listed = self.connections.list().await.unwrap();
+        let found = listed.into_iter().find(|it| it.connection.id() == id);
+        let mut settings = found.unwrap().connection.settings().clone();
+        settings.port = port;
+        let request = SaveRequest {
+            settings,
+            password: None,
             without_check: false,
         };
         self.connections.save(request).await.unwrap();

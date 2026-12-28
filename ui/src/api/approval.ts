@@ -13,7 +13,17 @@ export interface Card {
   isUnmasked: boolean
   /** The query uses a column that masking hides. */
   touchesMasked: boolean
-  state: 'waiting' | 'approved' | 'refused' | 'expired' | 'cancelled'
+  state: 'waiting' | 'approved' | 'allowed' | 'refused' | 'expired' | 'cancelled'
+  leftMs: number
+}
+
+/** `approveForAnHour` also covers everything else of the same agent on the same connection. */
+export type Answer = 'refuse' | 'approve' | 'approveForAnHour'
+
+/** An agent that may read without a question. */
+export interface UnaskedAgent {
+  agent: string
+  connection: string
   leftMs: number
 }
 
@@ -22,6 +32,15 @@ export function waitingApprovals(): Promise<Card[]> {
 }
 
 /** `false` if the answer does not count, for example because it came too late. */
-export function answerApproval(id: number, approve: boolean): Promise<boolean> {
-  return invoke('answer_approval', { id, approve })
+export function answerApproval(id: number, answer: Answer): Promise<boolean> {
+  return invoke('answer_approval', { id, answer })
+}
+
+export function unaskedAgents(): Promise<UnaskedAgent[]> {
+  return invoke('unasked_agents')
+}
+
+/** Every agent has to ask again. */
+export function askAgain(): Promise<void> {
+  return invoke('ask_again')
 }

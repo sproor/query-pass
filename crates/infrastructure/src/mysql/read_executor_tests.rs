@@ -37,6 +37,7 @@ fn order(server: &Server, sql: &str) -> Order {
             server_uuid: uuid.trim().to_owned(),
             tables: Vec::new(),
         },
+        is_unasked: false,
     }
 }
 
@@ -275,11 +276,10 @@ async fn stuck_queries_keep_their_places() {
     );
 }
 
-fn local(order: Order) -> Order {
-    let mut settings = order.connection.settings().clone();
-    settings.environment = Environment::Local;
+/// On `Local`, or with a permit.
+fn unasked(order: Order) -> Order {
     Order {
-        connection: Connection::new(settings).unwrap(),
+        is_unasked: true,
         ..order
     }
 }
@@ -297,17 +297,17 @@ async fn one_agent_cannot_take_all_places() {
         let reads = reads.clone();
         tokio::spawn(async move { reads.run(AgentId(agent), order).await })
     };
-    let slow = || local(order(&server, "SELECT id FROM users WHERE SLEEP(15) = 1"));
+    let slow = || unasked(order(&server, "SELECT id FROM users WHERE SLEEP(15) = 1"));
     let quick = || order(&server, "SELECT 1");
 
     let looping: Vec<_> = (0..8).map(|_| start(1, slow())).collect();
     wait_until("two of them", 5, || count(&server, running) == 2).await;
-    assert!(start(2, local(quick())).await.unwrap().is_ok());
+    assert!(start(2, unasked(quick())).await.unwrap().is_ok());
 
     // A second agent does the same. An approved read still finds a place.
     let other: Vec<_> = (0..8).map(|_| start(2, slow())).collect();
     wait_until("three of them", 5, || count(&server, running) == 3).await;
-    let busy = start(3, local(quick())).await.unwrap();
+    let busy = start(3, unasked(quick())).await.unwrap();
     assert_eq!(busy, Err(ReadError::Busy));
     assert!(start(3, quick()).await.unwrap().is_ok());
     // Also when all others are turned away, there are never more.

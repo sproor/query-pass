@@ -74,8 +74,14 @@ async fn a_production_read_needs_an_approval() {
         assert_eq!(refused, Err(error));
     }
 
+    // The limit for reads that nobody has approved one by one depends on this.
+    let request = ApprovalRequest::new(&profile, checked(&profile, sql));
+    let allowed = ClearedRead::after_approval(request, Approval::AllowedBefore).unwrap();
+    assert!(allowed.is_unasked());
+
     let request = ApprovalRequest::new(&profile, checked(&profile, sql));
     let cleared = ClearedRead::after_approval(request, Approval::Approved).unwrap();
+    assert!(!cleared.is_unasked());
     let read = reads()
         .read(AgentId(1), &cleared, &password())
         .await
@@ -90,6 +96,7 @@ async fn a_local_read_runs_only_on_the_server_that_was_checked() {
     let mut profile = profile(&server, Local).await;
     let read = checked(&profile, "SELECT COUNT(*) FROM users");
     let cleared = ClearedRead::local(&profile, read.clone()).unwrap();
+    assert!(cleared.is_unasked());
     assert!(
         reads()
             .read(AgentId(1), &cleared, &password())

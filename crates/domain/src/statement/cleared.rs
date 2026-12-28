@@ -31,6 +31,9 @@ impl ApprovalRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
     Approved,
+    /// The user has not answered this question itself: a [`Permit`](super::Permit) of this agent for
+    /// this connection holds.
+    AllowedBefore,
     Refused,
     /// No answer in time.
     Expired,
@@ -61,6 +64,7 @@ pub enum ClearanceError {
 pub struct ClearedRead {
     connection: Connection,
     statement: CheckedRead,
+    is_unasked: bool,
 }
 
 impl ClearedRead {
@@ -76,6 +80,7 @@ impl ClearedRead {
         Ok(Self {
             connection,
             statement,
+            is_unasked: true,
         })
     }
 
@@ -84,9 +89,10 @@ impl ClearedRead {
         approval: Approval,
     ) -> Result<Self, ClearanceError> {
         match approval {
-            Approval::Approved => Ok(Self {
+            Approval::Approved | Approval::AllowedBefore => Ok(Self {
                 connection: request.connection,
                 statement: request.statement,
+                is_unasked: approval == Approval::AllowedBefore,
             }),
             Approval::Refused => Err(ClearanceError::RefusedByUser),
             Approval::Expired => Err(ClearanceError::NoAnswer),
@@ -97,6 +103,11 @@ impl ClearedRead {
 
     pub fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    /// The user has not approved exactly this statement: it is for `Local`, or a permit holds.
+    pub fn is_unasked(&self) -> bool {
+        self.is_unasked
     }
 
     /// What the tables must still look like, and on which server.

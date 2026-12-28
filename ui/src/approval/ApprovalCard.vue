@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 
-import type { Card } from '../api/approval'
+import type { Answer, Card } from '../api/approval'
 import SafeText from '../components/SafeText.vue'
 import StatementText from '../components/StatementText.vue'
 import EnvironmentBadge from '../components/EnvironmentBadge.vue'
 import { minutes } from '../text'
 
 const props = defineProps<{ card: Card }>()
-const emit = defineEmits<{ answer: [approve: boolean] }>()
+const emit = defineEmits<{ answer: [answer: Answer] }>()
 
 /** A click that was meant for something else must not approve. Rust checks it as well. */
 const LOCKED_MS = 1000
@@ -23,6 +23,7 @@ onBeforeUnmount(() => clearTimeout(lock))
 
 const ENDS: Record<Exclude<Card['state'], 'waiting'>, string> = {
   approved: 'You approved it.',
+  allowed: 'You allowed this agent to read here without asking.',
   refused: 'You refused it.',
   expired: 'The time is over. The agent was refused.',
   cancelled: 'The agent does not wait any more.',
@@ -73,15 +74,30 @@ const ENDS: Record<Exclude<Card['state'], 'waiting'>, string> = {
         <span v-if="isUnclear" class="danger">It cannot be approved.</span>
         <span v-else class="muted">The query can only read. No answer is a refusal.</span>
       </p>
-      <button type="button" @click="emit('answer', false)">Refuse</button>
+      <button type="button" @click="emit('answer', 'refuse')">Refuse</button>
       <button
         type="button"
         class="approve"
         :disabled="isLocked || isUnread || isUnclear"
-        @click="emit('answer', true)"
+        @click="emit('answer', 'approve')"
       >
         Approve
       </button>
+      <!-- Far from the other two: it is about more than this query. -->
+      <div class="hour">
+        <button
+          type="button"
+          :disabled="isLocked || isUnread || isUnclear"
+          @click="emit('answer', 'approveForAnHour')"
+        >
+          Approve and don’t ask for 1 hour
+        </button>
+        <span class="muted">
+          This agent then reads everything on <strong>{{ card.connection }}</strong> without a
+          question, also what waits here already. While masking is off it gets real values. It still
+          cannot change anything.
+        </span>
+      </div>
     </footer>
     <footer v-else>
       <p>{{ ENDS[card.state] }}</p>
@@ -134,8 +150,28 @@ dd {
 
 footer {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+}
+
+.hour {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  width: 100%;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.hour button {
+  flex: none;
+}
+
+.hour span {
+  flex: 1 1 280px;
 }
 
 footer p {

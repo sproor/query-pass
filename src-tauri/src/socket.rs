@@ -49,6 +49,9 @@ pub trait Answers: Send + Sync + 'static {
         request: AgentRequest,
         cancelled: impl Future<Output = ()> + Send,
     ) -> impl Future<Output = AgentAnswer> + Send;
+
+    /// The agent has disconnected, and all its requests have ended.
+    fn gone(&self, agent: AgentId);
 }
 
 /// The user that this process belongs to.
@@ -126,7 +129,10 @@ pub async fn serve(listener: UnixListener, user: u32, answers: impl Answers) {
         tokio::spawn(async move {
             let _place = place;
             tracing::debug!(connection = agent.0, "a program has connected");
-            Connection::new(agent, answers).run(stream).await;
+            Connection::new(agent, Arc::clone(&answers))
+                .run(stream)
+                .await;
+            answers.gone(agent);
             tracing::info!(connection = agent.0, "agent disconnected");
         });
     }

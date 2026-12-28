@@ -3072,7 +3072,7 @@ dependencies = [
 
 [[package]]
 name = "query-pass"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gtk",
  "keyring",
@@ -3097,7 +3097,7 @@ dependencies = [
 
 [[package]]
 name = "query-pass-application"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "query-pass-domain",
  "serde",
@@ -3109,7 +3109,7 @@ dependencies = [
 
 [[package]]
 name = "query-pass-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "serde",
@@ -3122,7 +3122,7 @@ dependencies = [
 
 [[package]]
 name = "query-pass-infrastructure"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "keyring",
  "mysql_async",
@@ -3139,7 +3139,7 @@ dependencies = [
 
 [[package]]
 name = "query-pass-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3149,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "query-pass-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "query-pass-ipc",
  "rmcp",
@@ -3165,7 +3165,7 @@ dependencies = [
 
 [[package]]
 name = "query-pass-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mysql_async",
  "query-pass",

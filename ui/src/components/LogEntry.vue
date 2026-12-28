@@ -72,6 +72,9 @@ function time(at: number) {
     <pre><SafeText :text="asked" /></pre>
     <p v-if="entry.outcome === 'unfinished'" class="muted">
       The agent still waits, or the app ended before it could answer.
+      <template v-if="entry.question.kind === 'query' && entry.environment === 'prod'">
+        If you approved it or allowed an hour without questions, it may have run.
+      </template>
     </p>
     <p v-if="entry.note" class="muted">Only for you: {{ asSentence(entry.note) }}</p>
 

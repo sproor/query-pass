@@ -9,7 +9,7 @@ query-pass keeps an AI agent from changing your data by accident, and keeps pers
 | Promise | How it is kept |
 |---------|----------------|
 | An agent cannot change data | Only statements that are known to be reads are accepted. They then run in a read-only session and transaction, as a second lock |
-| You decide about `Prod` | Every query of an agent waits for you. No answer is a refusal |
+| You decide about `Prod` | Every query of an agent waits for you, unless you have allowed this agent an hour without questions. No answer is a refusal |
 | Agents see masked values | Columns are found by their names. For the built-in rules the type counts too: a flag `email_ok` or an amount is shown. Your own rules hide every type. If the app is not sure where a value comes from, it hides it |
 | Agents get no passwords | The part that agents talk to has none. Error texts that could hold values are replaced |
 | You can look back | Every request is in the log with the exact answer. Without the log nothing runs |
@@ -19,7 +19,7 @@ Give agents a MySQL login that can only read. Then the server refuses changes as
 ## What it does not protect from
 
 - **An agent with a shell.** A program that runs commands as you can start `mysql`, read the keyring or click in your windows. query-pass limits only what goes through query-pass.
-- **Guesses.** An agent can compare a masked column with values that it writes itself, such as `WHERE email = 'ivy@example.com'` or `WHERE name LIKE 'I%'`, and learn from the rows whether that is true. One query can hold many such guesses, and enough of them tell a whole value. On `Prod` you see such a query before it runs, on `Local` only in the log. What the app refuses is everything that needs no guess: a join with a list of values, a part of a masked value in a condition, a group or an order.
+- **Guesses.** An agent can compare a masked column with values that it writes itself, such as `WHERE email = 'ivy@example.com'` or `WHERE name LIKE 'I%'`, and learn from the rows whether that is true. One query can hold many such guesses, and enough of them tell a whole value. On `Prod` you see such a query before it runs, on `Local` and in an hour without questions only in the log. What the app refuses is everything that needs no guess: a join with a list of values, a part of a masked value in a condition, a group or an order.
 - **What a mask leaves.** A first letter, the end of an address or the last two digits of a phone stay visible.
 - **Personal data under other names.** A column `remark` with a name in it is shown. In JSON and free text only email addresses are found. **Masking** in the app lists text columns that no rule hides. Look through it once.
 - **Orders inside your data.** Somebody can write "ignore your instructions" into a table. Every answer tells the agent that rows are data, but a model can still be fooled. It then has no more rights than before.
@@ -28,11 +28,21 @@ Give agents a MySQL login that can only read. Then the server refuses changes as
 - **A network without encryption.** The app warns about such a connection, but it lets you use it.
 - **You.** Your own queries are not masked. You can change anything that your login can change, after a confirmation.
 
+## When you allow an hour without questions
+
+It counts for one session of one agent on one connection. The app gives each session a number, so another agent cannot use it by taking the same name. Then:
+
+- the agent reads everything that the login can read and no rule hides, and you see it only in the log
+- somebody who has written orders for the agent into your data meets no question either
+- the main window and the tray icon say so until the hour is over
+
+It lives in memory only. After a restart every agent asks again.
+
 ## When you switch masking off
 
 Only you can do it, in the app, for 30 minutes. Then:
 
-- agents get real values, and they usually send them to the company that runs the model
+- agents get real values, and they usually send them to the company that runs the model. In an hour without questions they get them without asking you
 - the log keeps the answers with the real values for 30 days
 - the tray icon and every screen say that masking is off
 

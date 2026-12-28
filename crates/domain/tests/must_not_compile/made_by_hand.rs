@@ -7,6 +7,7 @@ fn clear(connection: Connection, statement: CheckedRead) -> ClearedRead {
     ClearedRead {
         connection,
         statement,
+        is_unasked: true,
     }
 }
 

@@ -61,6 +61,10 @@ function approve(index = 0) {
   return buttons(index)[1]!
 }
 
+function forAnHour(index = 0) {
+  return buttons(index)[2]!
+}
+
 test('tells in plain words who asks for what', async () => {
   await show()
   const text = view.text()
@@ -106,14 +110,32 @@ test('nothing can be approved in the first second, and nothing has the focus', a
 
   await pass(200)
   await approve().trigger('click')
-  expect(answers).toEqual([{ id: 1, approve: true }])
+  expect(answers).toEqual([{ id: 1, answer: 'approve' }])
 })
 
 test('refusing works at once', async () => {
   await show()
   await buttons()[0]!.trigger('click')
 
-  expect(answers).toEqual([{ id: 1, approve: false }])
+  expect(answers).toEqual([{ id: 1, answer: 'refuse' }])
+})
+
+test('an hour without questions needs the same care as an approval', async () => {
+  cards = [card(1), card(2, { sql: `SELECT '${'a\u0430'.repeat(600)}'` })]
+  await show()
+  expect(forAnHour().text()).toBe('Approve and don’t ask for 1 hour')
+  expect(view.text()).toContain('reads everything on Main without a question')
+  expect(forAnHour().attributes('disabled')).toBeDefined()
+  await pass(1100)
+  // Nobody can judge the second one.
+  expect(forAnHour(1).attributes('disabled')).toBeDefined()
+
+  await forAnHour().trigger('click')
+  expect(answers).toEqual([{ id: 1, answer: 'approveForAnHour' }])
+
+  cards = [card(1, { state: 'allowed' }), card(2)]
+  await pass(300)
+  expect(view.findAll('article')[0]!.text()).toContain('You allowed this agent')
 })
 
 test('a long statement must be read to its end', async () => {
@@ -125,6 +147,7 @@ test('a long statement must be read to its end', async () => {
   await show()
   await pass(1100)
   expect(approve().attributes('disabled')).toBeDefined()
+  expect(forAnHour().attributes('disabled')).toBeDefined()
   expect(view.text()).toContain('The statement has 61 lines. Scroll to its end')
 
   const statement = view.find('pre')
